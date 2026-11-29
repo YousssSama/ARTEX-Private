@@ -90,6 +90,7 @@ func FindingsMarkdown(fs []*db.DBFinding, generatedAt time.Time) string {
 		b.WriteString(qualityNarrative(q))
 		b.WriteString(detailedReportFull(f.Report, "**Detailed report:**"))
 		b.WriteString(findingTrafficMarkdown(f, false))
+		b.WriteString(pocMarkdownForFinding(f))
 		b.WriteString("---\n\n")
 	}
 	return b.String()
@@ -122,6 +123,7 @@ func SingleFindingMarkdown(f *db.DBFinding, generatedAt time.Time) string {
 	b.WriteString(qualityNarrative(q))
 	b.WriteString(detailedReportFull(f.Report, "## Detailed Report"))
 	b.WriteString(findingTrafficMarkdown(f, true))
+	b.WriteString(pocMarkdownForFinding(f))
 	return b.String()
 }
 
