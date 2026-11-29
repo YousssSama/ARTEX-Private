@@ -230,6 +230,12 @@ func (t *ToolSet) fingerprintDuplicate(in db.RecordFindingInput) (findingFingerp
 	if candFP == "" {
 		return findingFingerprintMatch{}, false
 	}
+	// The fingerprint's first axis is the normalized vuln class, so a finding of a
+	// different class can never collide. Extracting the class is far cheaper than
+	// the asset/endpoint regex work in FindingFingerprint, so we use it to skip
+	// mismatched findings below without changing any result (candFP != "" implies
+	// a non-empty normalized class here).
+	candVulnClass := normalizeFingerprintToken(in.VulnClass)
 	nodes, err := t.ts.ListByKindWithSources(db.KindFinding, 500)
 	if err != nil {
 		slog.Warn("[dedup] fingerprint lookup skipped: failed to list findings", "err", err)
@@ -294,6 +300,11 @@ func (t *ToolSet) fingerprintDuplicate(in db.RecordFindingInput) (findingFingerp
 			continue
 		}
 		if isDismissedFindingStatus(payload.Status) {
+			continue
+		}
+		// Cheap class prefilter: a different normalized vuln class can never share
+		// the candidate's fingerprint, so skip the expensive full computation.
+		if normalizeFingerprintToken(payload.VulnClass) != candVulnClass {
 			continue
 		}
 		existingFP := FindingFingerprint(db.RecordFindingInput{
