@@ -259,3 +259,43 @@ func TestParseSSECapsPayload(t *testing.T) {
 		t.Fatal("oversize SSE payload must fail")
 	}
 }
+
+// A "Host" custom header overrides the request's Host (net/http ignores it in
+// req.Header), so a local MCP server that only accepts Host: localhost — like
+// Burp's MCP extension, which answers 403 otherwise — is reachable from a
+// container via host.docker.internal.
+func TestStreamableClientHostHeaderOverride(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host != "localhost:9876" {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		if r.Header.Get("Host") != "" {
+			t.Errorf("Host leaked into header map: %q", r.Header.Get("Host"))
+		}
+		var req rpcRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		w.Header().Set("Content-Type", "application/json")
+		switch req.Method {
+		case "initialize":
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":{"protocolVersion":"2025-06-18","capabilities":{},"serverInfo":{"name":"t","version":"0"}}}`, req.ID)
+		case "notifications/initialized":
+			w.WriteHeader(http.StatusAccepted)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	if _, err := New(ctx, "t", srv.URL, nil, false, 5); err == nil || !strings.Contains(err.Error(), "403") {
+		t.Fatalf("without Host override: err = %v, want 403", err)
+	}
+	c, err := New(ctx, "t", srv.URL, map[string]string{"host": "localhost:9876"}, false, 5)
+	if err != nil {
+		t.Fatalf("with Host override: %v", err)
+	}
+	_ = c.Close()
+}
