@@ -259,6 +259,43 @@ export interface Asset {
   task_source_node_id?: number;
 }
 
+// Fresh attack-surface diff (GET /api/assets/surface-diff). Mirrors
+// report.SurfaceDelta / SurfaceDiffResult on the backend.
+export interface SurfaceItem {
+  category: string;
+  key: string;
+  label: string;
+  asset_id?: number;
+}
+
+export interface SurfaceParamAddition {
+  endpoint: string;
+  asset_id?: number;
+  params: string[];
+}
+
+export interface SurfacePortAddition {
+  host: string;
+  asset_id?: number;
+  ports: string[];
+}
+
+export interface SurfaceDelta {
+  new: SurfaceItem[];
+  new_params: SurfaceParamAddition[];
+  new_ports: SurfacePortAddition[];
+  removed: SurfaceItem[];
+  prev_count: number;
+  curr_count: number;
+}
+
+export interface SurfaceDiffResult {
+  since: string;
+  delta: SurfaceDelta;
+  markdown: string;
+  truncated: boolean;
+}
+
 export interface IntentAsset {
   intent_id: number | string;
   asset_id: number;
@@ -1457,7 +1494,6 @@ export type TaskCredential = TaskCredentialInput & {
   created_at: string;
   updated_at: string;
 };
-
 
 export interface AssetInterceptRule {
   id: number;
