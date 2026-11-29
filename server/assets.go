@@ -8,8 +8,10 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/report"
 )
 
 // companyScopeInputs accepts both the new [{kind,value}] contract and the
@@ -417,6 +419,86 @@ func (s *Server) listAssets(w http.ResponseWriter, r *http.Request) {
 		"total":  total,
 		"assets": assets,
 	})
+}
+
+// =====================================================================
+// GET /api/assets/surface-diff
+// =====================================================================
+
+const (
+	maxSurfaceDiffAssets   = 5000
+	defaultSurfaceDiffSpan = 24 * time.Hour
+)
+
+// surfaceDiff reports the fresh attack surface for a company: the assets first
+// seen since a baseline, grouped into new subdomains / services / endpoints /
+// hosts for a continuous "what just appeared" alert.
+//
+// Query params:
+//   - company_id (required): the program/company to scan.
+//   - since: RFC3339 timestamp, or a Go duration ("24h", "168h") meaning
+//     "now minus that". Defaults to the last 24h.
+//   - type: optional asset-type filter (subdomain, service, endpoint, …).
+//   - format: "markdown" returns the rendered alert as text/markdown; anything
+//     else (default) returns JSON {since, delta, markdown}.
+func (s *Server) surfaceDiff(w http.ResponseWriter, r *http.Request) {
+	as := s.assetStore()
+	if as == nil {
+		writeErr(w, 503, "database unavailable")
+		return
+	}
+	q := r.URL.Query()
+	companyID, _ := strconv.ParseInt(q.Get("company_id"), 10, 64)
+	if companyID <= 0 {
+		writeErr(w, http.StatusBadRequest, "company_id is required")
+		return
+	}
+	since, err := parseSurfaceSince(q.Get("since"), time.Now())
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	typ := q.Get("type")
+
+	fresh, err := as.NewAssetsSince(companyID, since, typ, maxSurfaceDiffAssets)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	delta := report.FreshSurfaceSince(fresh)
+	now := time.Now()
+	md := report.SurfaceDiffMarkdown(delta, since, now)
+
+	if strings.EqualFold(q.Get("format"), "markdown") {
+		w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+		_, _ = io.WriteString(w, md)
+		return
+	}
+	writeJSON(w, 200, map[string]any{
+		"since":     since.Format(time.RFC3339),
+		"delta":     delta,
+		"markdown":  md,
+		"truncated": len(fresh) >= maxSurfaceDiffAssets,
+	})
+}
+
+// parseSurfaceSince accepts an RFC3339 timestamp or a Go duration relative to
+// now. An empty value defaults to now minus the default span.
+func parseSurfaceSince(raw string, now time.Time) (time.Time, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return now.Add(-defaultSurfaceDiffSpan), nil
+	}
+	if t, err := time.Parse(time.RFC3339, raw); err == nil {
+		return t, nil
+	}
+	if d, err := time.ParseDuration(raw); err == nil {
+		if d < 0 {
+			d = -d
+		}
+		return now.Add(-d), nil
+	}
+	return time.Time{}, fmt.Errorf("invalid 'since': use an RFC3339 time or a duration like 24h")
 }
 
 // =====================================================================

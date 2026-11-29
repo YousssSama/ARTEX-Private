@@ -741,6 +741,68 @@ func TestQueryByCompany(t *testing.T) {
 	}
 }
 
+func TestNewAssetsSince(t *testing.T) {
+	d, av2, cs := testSetup(t)
+	defer d.Close()
+
+	companyID, _, err := cs.UpsertCompany("NewAssetsSinceCorp", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanupCompany(d, companyID)
+
+	cs.AddScope(companyID, []string{"nas-test.io"}, "test")
+
+	id, err := av2.UpsertRootDomain(UpsertRootDomainReq{Domain: "nas-test.io"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer deleteAsset(d, id)
+
+	if err := cs.RecomputeAttribution(); err != nil {
+		t.Fatal(err)
+	}
+
+	// A baseline before the insert sees the fresh asset.
+	before := time.Now().Add(-1 * time.Hour)
+	fresh, err := av2.NewAssetsSince(companyID, before, "", 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, a := range fresh {
+		if a.ID == id {
+			found = true
+		}
+	}
+	if !found {
+		t.Error("NewAssetsSince: asset created after baseline not returned")
+	}
+
+	// A baseline in the future sees nothing new.
+	after := time.Now().Add(1 * time.Hour)
+	none, err := av2.NewAssetsSince(companyID, after, "", 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range none {
+		if a.ID == id {
+			t.Error("NewAssetsSince: asset returned for a future baseline")
+		}
+	}
+
+	// Type filter narrows the result.
+	typed, err := av2.NewAssetsSince(companyID, before, "subdomain", 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range typed {
+		if a.ID == id {
+			t.Error("NewAssetsSince: root_domain leaked into a subdomain-typed query")
+		}
+	}
+}
+
 // The company asset list is likewise paged, not truncated at a fixed count.
 func TestQueryByCompanyPaging(t *testing.T) {
 	d, av2, cs := testSetup(t)
