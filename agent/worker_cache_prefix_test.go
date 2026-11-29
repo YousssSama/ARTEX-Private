@@ -202,11 +202,11 @@ func TestWorkerExecuteCachePrefixEndToEnd(t *testing.T) {
 		return prov.last()
 	}
 
-	// 1. Flag OFF (default): legacy segments and boundary. With a global deferred
-	// tool block, deferredSystem emits [sysText, deferredBlock] with boundary=2,
-	// and norma's UntrustedOutputBoundary (on by default) appends its fixed note as
-	// System[2], giving len=3 and boundary=2.
-	t.Setenv(CachePrefixEnv, "")
+	// 1. Flag OFF (ARTEX_CACHE_PREFIX=0): legacy segments and boundary. With a
+	// global deferred tool block, deferredSystem emits [sysText, deferredBlock]
+	// with boundary=2, and norma's UntrustedOutputBoundary (on by default)
+	// appends its fixed note as System[2], giving len=3 and boundary=2.
+	t.Setenv(CachePrefixEnv, "0")
 	req1Off := runWorker(intent1, "")
 	req2Off := runWorker(intent2, "")
 	if req1Off.DynamicBoundary != 2 || len(req1Off.System) != 3 {
@@ -318,7 +318,7 @@ func TestWorkerExecuteCachePrefixEndToEnd(t *testing.T) {
 		return prov.last()
 	}
 
-	t.Setenv(CachePrefixEnv, "")
+	t.Setenv(CachePrefixEnv, "0")
 	planOff := runPlanner()
 	mainOff := runMain()
 	t.Setenv(CachePrefixEnv, "1")
