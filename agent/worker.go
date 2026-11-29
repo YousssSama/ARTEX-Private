@@ -413,18 +413,23 @@ func IsRunDirName(name string) bool {
 	return true
 }
 
-// CachePrefixEnv is the opt-in environment flag enabling the worker system
-// prompt cache-prefix split (P3.5 phase C). Off by default: when unset/false,
-// worker system segments and DynamicBoundary are byte-identical to the legacy
-// layout. Planner, mainagent, chat, and goals are unaffected.
+// CachePrefixEnv is the environment flag controlling the worker system prompt
+// cache-prefix split (P3.5 phase C). On by default (opt-out): the split is a
+// pure provider-visible cache breakpoint with zero text reordering, so the
+// prompt the model reads is byte-identical to the legacy layout — only the
+// shareable static prefix (body + untrusted note + traffic block ≈ the largest,
+// most-repeated part of each worker turn) is marked cacheable, so sibling
+// workers in a task and successive turns reuse it instead of re-billing it every
+// call. Set ARTEX_CACHE_PREFIX=0 (or false/off/no) to restore the unsplit
+// layout. Planner, mainagent, chat, and goals are unaffected either way.
 const CachePrefixEnv = "ARTEX_CACHE_PREFIX"
 
 func cachePrefixEnabled() bool {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv(CachePrefixEnv))) {
-	case "1", "true", "on", "yes":
-		return true
+	case "0", "false", "off", "no":
+		return false
 	}
-	return false
+	return true
 }
 
 // workerSystemParts splits workerSystem at the first per-intent volatile
@@ -449,9 +454,9 @@ func workerSystem(proxyAddr, caCert, dataDir, runDir string) string {
 }
 
 // assembleWorkerSystem builds the worker's SystemPrompt segments and
-// DynamicBoundary. When split is false (default), it delegates directly to
-// deferredSystem(staticPart+dynamicTail, def). When split is true
-// (ARTEX_CACHE_PREFIX=1), it emits two segments [staticPart, dynamic] with
+// DynamicBoundary. When split is false (ARTEX_CACHE_PREFIX=0), it delegates
+// directly to deferredSystem(staticPart+dynamicTail, def). When split is true
+// (the default), it emits two segments [staticPart, dynamic] with
 // DynamicBoundary=1 so sibling workers in the same task share the cached static
 // prefix, absorbing the leading "\n\n" separator from workerArtifactSpec so
 // strings.Join(system, "\n\n") is byte-identical to the unsplit prompt.
