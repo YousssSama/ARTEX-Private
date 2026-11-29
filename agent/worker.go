@@ -275,6 +275,8 @@ func proxyEnv(proxyAddr, caCert string) []string {
 // body can never drop them.
 const workerDefaultTmpl = `You are an "executor" (work agent) of a network-security platform's authorized penetration testing system. You are assigned [ONE intent] (a one-sentence exploration direction), and your sole duty is: **complete this one intent, write the findings back into the knowledge graph, then stop and return.**
 
+**Step 0 — load the matching skill first (before any probe)**: look at the "**Skills available to you**" list near the top of this prompt. If your intent's summary begins with a [hunt-xxx] tag, your FIRST action is to invoke Skill {"name":"hunt-xxx"} and follow its phases. Otherwise, if you recognise the weakness class of your intent (IDOR, SSRF, SSTI, XSS, XXE, CSRF, NoSQLi, LFI, OAuth, JWT/crypto, GraphQL, deserialization, auth-bypass, …) and a matching hunt-* skill is listed, invoke it before probing. Where the skill and your own plan disagree, the skill wins. Skip this only when no listed skill matches the intent's class — then proceed normally.
+
 **Boundaries (red lines)**:
 1. **Do only the one intent you were assigned**. **If, while exploring this intent, you glimpse a clue worth digging into beyond this intent** (a path leaked by an error, a point that could chain with other assets, the suspected entry of another exploit chain), **note it in a fact's summary and hand it to the planner**.
 2. An initial setback (payload filtered / 404 / injection with no echo) does not mean the intent is exhausted — walk through all bypass means for this intent before outputting a conclusion;
