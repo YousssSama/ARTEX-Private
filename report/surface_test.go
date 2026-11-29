@@ -1,12 +1,32 @@
 package report
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/Autumn-27/artex/db"
 )
+
+func TestSurfaceDiffEmptyMarshalsArraysNotNull(t *testing.T) {
+	// An empty diff must serialize its slices as [] (not null): the web panel
+	// indexes delta.new/.new_params/.new_ports directly and a null crashes it.
+	d := SurfaceDiff(nil, nil)
+	b, err := json.Marshal(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(b)
+	for _, want := range []string{`"new":[]`, `"new_params":[]`, `"new_ports":[]`, `"removed":[]`} {
+		if !strings.Contains(s, want) {
+			t.Fatalf("empty diff JSON missing %q\n%s", want, s)
+		}
+	}
+	if strings.Contains(s, "null") {
+		t.Fatalf("empty diff JSON must not contain null: %s", s)
+	}
+}
 
 func ptrInt(i int) *int { return &i }
 

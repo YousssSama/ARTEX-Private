@@ -128,8 +128,13 @@ export function SurfaceDiffSheet({ companyId }: { companyId: number | null }) {
   }, [open, companyId, load]);
 
   const delta = result?.delta;
-  const totalNew = delta ? delta.new.length + delta.new_params.length + delta.new_ports.length : 0;
-  const grouped = delta ? groupByCategory(delta.new) : new Map<string, SurfaceItem[]>();
+  // Go marshals empty slices as null, so coalesce before indexing — otherwise a
+  // "nothing new" result (null arrays) would crash the panel.
+  const newItems = delta?.new ?? [];
+  const newParams = delta?.new_params ?? [];
+  const newPorts = delta?.new_ports ?? [];
+  const totalNew = newItems.length + newParams.length + newPorts.length;
+  const grouped = groupByCategory(newItems);
 
   return (
     <Sheet open={open} onOpenChange={setOpen}>
@@ -173,13 +178,9 @@ export function SurfaceDiffSheet({ companyId }: { companyId: number | null }) {
           {companyId && !error && delta && (
             <>
               <div className="mb-4 flex flex-wrap gap-2">
-                <Badge variant="secondary">{t("{count} new assets", { count: delta.new.length })}</Badge>
-                <Badge variant="secondary">
-                  {t("{count} endpoints with new params", { count: delta.new_params.length })}
-                </Badge>
-                <Badge variant="secondary">
-                  {t("{count} hosts with new ports", { count: delta.new_ports.length })}
-                </Badge>
+                <Badge variant="secondary">{t("{count} new assets", { count: newItems.length })}</Badge>
+                <Badge variant="secondary">{t("{count} endpoints with new params", { count: newParams.length })}</Badge>
+                <Badge variant="secondary">{t("{count} hosts with new ports", { count: newPorts.length })}</Badge>
               </div>
 
               {totalNew === 0 && <p className="text-sm text-muted-foreground">{t("No surface change detected.")}</p>}
@@ -205,13 +206,13 @@ export function SurfaceDiffSheet({ companyId }: { companyId: number | null }) {
                 );
               })}
 
-              {delta.new_params.length > 0 && (
+              {newParams.length > 0 && (
                 <section className="mb-4">
                   <h3 className="mb-1.5 text-xs font-semibold text-muted-foreground">
-                    {t("New parameters on known endpoints")} ({delta.new_params.length})
+                    {t("New parameters on known endpoints")} ({newParams.length})
                   </h3>
                   <ul className="space-y-1.5">
-                    {delta.new_params.map((p) => (
+                    {newParams.map((p) => (
                       <li key={p.endpoint} className="text-xs">
                         <SurfaceRow label={p.endpoint} />
                         <div className="mt-0.5 flex flex-wrap gap-1">
@@ -227,13 +228,13 @@ export function SurfaceDiffSheet({ companyId }: { companyId: number | null }) {
                 </section>
               )}
 
-              {delta.new_ports.length > 0 && (
+              {newPorts.length > 0 && (
                 <section className="mb-4">
                   <h3 className="mb-1.5 text-xs font-semibold text-muted-foreground">
-                    {t("New open ports on known hosts")} ({delta.new_ports.length})
+                    {t("New open ports on known hosts")} ({newPorts.length})
                   </h3>
                   <ul className="space-y-1.5">
-                    {delta.new_ports.map((p) => (
+                    {newPorts.map((p) => (
                       <li key={p.host} className="text-xs">
                         <span className="font-mono text-foreground">{p.host}</span>
                         <div className="mt-0.5 flex flex-wrap gap-1">
