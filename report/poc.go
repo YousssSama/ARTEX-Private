@@ -81,8 +81,9 @@ func parseHeaderLines(reqHead string) []string {
 	return out
 }
 
-// shellSingleQuote wraps s in single quotes for a POSIX shell, escaping any
-// embedded single quote as '\'' so the command is safe to paste.
+// shellSingleQuote wraps s in single quotes for a POSIX shell. An embedded
+// single quote is closed, followed by an escaped quote, then reopened (the
+// standard POSIX idiom) so the command is safe to paste.
 func shellSingleQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
