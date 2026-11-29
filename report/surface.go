@@ -324,7 +324,16 @@ func SurfaceDiff(previous, current []*db.Asset) *SurfaceDelta {
 		}
 	}
 	curByKey := make(map[string]*db.Asset, len(current))
-	delta := &SurfaceDelta{PrevCount: len(prevByKey)}
+	// Initialize the slices so an empty diff marshals as [] rather than null:
+	// JSON consumers (the web panel) index these directly and a null would crash
+	// them on the common "nothing new" result.
+	delta := &SurfaceDelta{
+		New:       []SurfaceItem{},
+		NewParams: []SurfaceParamAddition{},
+		NewPorts:  []SurfacePortAddition{},
+		Removed:   []SurfaceItem{},
+		PrevCount: len(prevByKey),
+	}
 
 	for _, a := range current {
 		if a == nil {
