@@ -166,3 +166,37 @@ func TestReportFindingFingerprintDedupWithoutTriageClientAndComplementsTriage(t 
 		t.Fatalf("expected 4 findings after false_positive re-discovery, got %d", got)
 	}
 }
+
+// TestFingerprintClassPrefilterInvariant guards the optimization in
+// fingerprintDuplicate: it skips any existing finding whose normalized vuln
+// class differs from the candidate's, which is only safe because the fingerprint
+// embeds the normalized class as its first axis. If two findings that are
+// identical except for the vuln class ever shared a fingerprint, the skip would
+// drop a real duplicate — so assert they never do.
+func TestFingerprintClassPrefilterInvariant(t *testing.T) {
+	base := db.RecordFindingInput{
+		Name:     "same",
+		Summary:  "GET /api/users/1 returns another user's data",
+		Evidence: "GET /api/users/1",
+		AssetIDs: []int64{1, 2},
+	}
+	a := base
+	a.VulnClass = "idor"
+	b := base
+	b.VulnClass = "broken-access-control"
+	fpA, fpB := FindingFingerprint(a), FindingFingerprint(b)
+	if fpA == "" || fpB == "" {
+		t.Fatalf("expected non-empty fingerprints, got %q / %q", fpA, fpB)
+	}
+	if normalizeFingerprintToken(a.VulnClass) == normalizeFingerprintToken(b.VulnClass) {
+		t.Fatal("test setup: the two classes should normalize differently")
+	}
+	if fpA == fpB {
+		t.Fatal("findings with different vuln classes must not share a fingerprint; the class prefilter would be unsafe")
+	}
+	// Same class, same everything → same fingerprint (the prefilter must not skip a real dup).
+	a2 := a
+	if FindingFingerprint(a2) != fpA {
+		t.Fatal("identical findings must share a fingerprint")
+	}
+}
