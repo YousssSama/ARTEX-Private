@@ -48,10 +48,14 @@ func argvCompoundMatches(tokens []string, toolName string, input []byte) bool {
 	if strings.TrimSpace(in.Command) == "" {
 		return false
 	}
-	return bashCommandMatchesArgv(tokens, in.Command, 0)
+	return bashCommandMatchesArgv(func(argv []callWord) bool { return argvMatchesRulePrefix(tokens, argv) }, in.Command, 0)
 }
 
-func bashCommandMatchesArgv(rule []string, command string, depth int) bool {
+// callPred reports whether one executed command (its argv, wrappers already
+// stripped by the walker) is the one looked for.
+type callPred func(argv []callWord) bool
+
+func bashCommandMatchesArgv(match callPred, command string, depth int) bool {
 	f, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(command), "")
 	if err != nil {
 		return false
@@ -69,7 +73,7 @@ func bashCommandMatchesArgv(rule []string, command string, depth int) bool {
 		for i, w := range call.Args {
 			words[i] = callWordOf(w)
 		}
-		if callMatchesArgv(rule, words, depth) {
+		if callMatchesArgv(match, words, depth) {
 			matched = true
 			return false
 		}
@@ -81,11 +85,11 @@ func bashCommandMatchesArgv(rule []string, command string, depth int) bool {
 // callMatchesArgv checks a single call's argv against rule, stripping known
 // wrappers repeatedly and recursing into nested Bash payloads up to
 // argvMaxNestedPayloads deep.
-func callMatchesArgv(rule []string, argv []callWord, depth int) bool {
+func callMatchesArgv(match callPred, argv []callWord, depth int) bool {
 	if len(argv) == 0 {
 		return false
 	}
-	if argvMatchesRulePrefix(rule, argv) {
+	if match(argv) {
 		return true
 	}
 	if !argv[0].Literal || argv[0].Value == "" {
@@ -103,7 +107,7 @@ func callMatchesArgv(rule []string, argv []callWord, depth int) bool {
 		if !ok {
 			return false
 		}
-		return bashCommandMatchesArgv(rule, payload, depth+1)
+		return bashCommandMatchesArgv(match, payload, depth+1)
 
 	case isShellWrapper(prog):
 		if depth >= argvMaxNestedPayloads {
@@ -113,24 +117,24 @@ func callMatchesArgv(rule []string, argv []callWord, depth int) bool {
 		if !ok {
 			return false
 		}
-		return bashCommandMatchesArgv(rule, payload, depth+1)
+		return bashCommandMatchesArgv(match, payload, depth+1)
 
 	case prog == "env":
-		return envMatchesArgv(rule, rest, depth)
+		return envMatchesArgv(match, rest, depth)
 
 	case prog == "find":
-		return findExecMatches(rule, rest, depth)
+		return findExecMatches(match, rest, depth)
 
 	case prog == "flock":
-		return flockMatchesArgv(rule, rest, depth)
+		return flockMatchesArgv(match, rest, depth)
 
 	case prog == "parallel":
-		return parallelMatchesArgv(rule, rest, depth)
+		return parallelMatchesArgv(match, rest, depth)
 	}
 
 	for _, next := range stripOneWrapperCandidates(prog, rest) {
 		if len(next) > 0 && len(next) < len(argv) {
-			if callMatchesArgv(rule, next, depth) {
+			if callMatchesArgv(match, next, depth) {
 				return true
 			}
 		}
@@ -441,19 +445,19 @@ func evalPayload(args []callWord) (string, bool) {
 // value is re-parsed as a Bash line at depth+1), NAME=VALUE assignments, and
 // any trailing wrapped command. Unknown options are over-approximated (tried
 // as 0-arg and, when applicable, 1-arg) up to argvMaxWrapperCandidates.
-func envMatchesArgv(rule []string, args []callWord, depth int) bool {
+func envMatchesArgv(match callPred, args []callWord, depth int) bool {
 	spec := wrapperSpecs["env"]
 	checkSplitString := func(val string) bool {
 		if depth >= argvMaxNestedPayloads || strings.TrimSpace(val) == "" {
 			return false
 		}
-		if bashCommandMatchesArgv(rule, val, depth+1) {
+		if bashCommandMatchesArgv(match, val, depth+1) {
 			return true
 		}
 		// If the split-string payload starts with env options (e.g. -i or -u),
 		// also evaluate it as an env invocation.
 		if strings.HasPrefix(strings.TrimSpace(val), "-") {
-			return bashCommandMatchesArgv(rule, "env "+val, depth+1)
+			return bashCommandMatchesArgv(match, "env "+val, depth+1)
 		}
 		return false
 	}
@@ -590,7 +594,7 @@ func envMatchesArgv(rule []string, args []callWord, depth int) bool {
 		}
 		seenIdx[i] = true
 		candidates++
-		return callMatchesArgv(rule, args[i:], depth)
+		return callMatchesArgv(match, args[i:], depth)
 	}
 	return walk(0)
 }
@@ -598,7 +602,7 @@ func envMatchesArgv(rule []string, args []callWord, depth int) bool {
 // findExecMatches walks every -exec, -execdir, -ok, and -okdir clause inside a
 // find invocation (terminated by literal ";" or "+") and runs callMatchesArgv
 // on each wrapped command.
-func findExecMatches(rule []string, args []callWord, depth int) bool {
+func findExecMatches(match callPred, args []callWord, depth int) bool {
 	for i := 0; i < len(args); i++ {
 		if !args[i].Literal {
 			continue
@@ -616,7 +620,7 @@ func findExecMatches(rule []string, args []callWord, depth int) bool {
 				end++
 			}
 			if terminated && end > start {
-				if callMatchesArgv(rule, args[start:end], depth) {
+				if callMatchesArgv(match, args[start:end], depth) {
 					return true
 				}
 				i = end
@@ -628,7 +632,7 @@ func findExecMatches(rule []string, args []callWord, depth int) bool {
 
 // flockMatchesArgv handles both "flock [opts] <file> <cmd...>" and
 // "flock [opts] <file> -c <cmd-string>" / "flock [opts] -c <cmd-string> <file>".
-func flockMatchesArgv(rule []string, args []callWord, depth int) bool {
+func flockMatchesArgv(match callPred, args []callWord, depth int) bool {
 	spec := wrapperSpecs["flock"]
 	i := 0
 	for i < len(args) {
@@ -648,7 +652,7 @@ func flockMatchesArgv(rule []string, args []callWord, depth int) bool {
 			if eq := strings.IndexByte(name, '='); eq >= 0 {
 				flagName, val := name[:eq], name[eq+1:]
 				if flagName == "command" {
-					if depth < argvMaxNestedPayloads && bashCommandMatchesArgv(rule, val, depth+1) {
+					if depth < argvMaxNestedPayloads && bashCommandMatchesArgv(match, val, depth+1) {
 						return true
 					}
 					i++
@@ -664,7 +668,7 @@ func flockMatchesArgv(rule []string, args []callWord, depth int) bool {
 				if i+1 >= len(args) {
 					return false
 				}
-				if depth < argvMaxNestedPayloads && args[i+1].Literal && bashCommandMatchesArgv(rule, args[i+1].Value, depth+1) {
+				if depth < argvMaxNestedPayloads && args[i+1].Literal && bashCommandMatchesArgv(match, args[i+1].Value, depth+1) {
 					return true
 				}
 				i += 2
@@ -691,7 +695,7 @@ func flockMatchesArgv(rule []string, args []callWord, depth int) bool {
 			switch {
 			case ch == 'c':
 				if j+1 < len(flags) {
-					if depth < argvMaxNestedPayloads && bashCommandMatchesArgv(rule, flags[j+1:], depth+1) {
+					if depth < argvMaxNestedPayloads && bashCommandMatchesArgv(match, flags[j+1:], depth+1) {
 						return true
 					}
 					j = len(flags)
@@ -699,7 +703,7 @@ func flockMatchesArgv(rule []string, args []callWord, depth int) bool {
 					if i+1 >= len(args) {
 						return false
 					}
-					if depth < argvMaxNestedPayloads && args[i+1].Literal && bashCommandMatchesArgv(rule, args[i+1].Value, depth+1) {
+					if depth < argvMaxNestedPayloads && args[i+1].Literal && bashCommandMatchesArgv(match, args[i+1].Value, depth+1) {
 						return true
 					}
 					consumedNext = true
@@ -739,24 +743,24 @@ func flockMatchesArgv(rule []string, args []callWord, depth int) bool {
 		tok := args[i].Value
 		if tok == "-c" || tok == "--command" {
 			if i+1 < len(args) && args[i+1].Literal && depth < argvMaxNestedPayloads {
-				return bashCommandMatchesArgv(rule, args[i+1].Value, depth+1)
+				return bashCommandMatchesArgv(match, args[i+1].Value, depth+1)
 			}
 			return false
 		}
 		if strings.HasPrefix(tok, "--command=") {
 			if depth < argvMaxNestedPayloads {
-				return bashCommandMatchesArgv(rule, strings.TrimPrefix(tok, "--command="), depth+1)
+				return bashCommandMatchesArgv(match, strings.TrimPrefix(tok, "--command="), depth+1)
 			}
 			return false
 		}
 		if strings.HasPrefix(tok, "-c") && len(tok) > 2 {
 			if depth < argvMaxNestedPayloads {
-				return bashCommandMatchesArgv(rule, tok[2:], depth+1)
+				return bashCommandMatchesArgv(match, tok[2:], depth+1)
 			}
 			return false
 		}
 	}
-	return callMatchesArgv(rule, args[i:], depth)
+	return callMatchesArgv(match, args[i:], depth)
 }
 
 // parallelMatchesArgv strips parallel's leading options, stops before GNU
@@ -770,7 +774,7 @@ func flockMatchesArgv(rule []string, args []callWord, depth int) bool {
 //
 // Note: "parallel -a FILE" / "--arg-file FILE" and "parallel :::: FILE" read
 // command lines from a file that the matcher does not read.
-func parallelMatchesArgv(rule []string, args []callWord, depth int) bool {
+func parallelMatchesArgv(match callPred, args []callWord, depth int) bool {
 	isParallelSep := func(w callWord) bool {
 		return w.Literal && (w.Value == ":::" || w.Value == ":::+" || w.Value == "::::" || w.Value == "::::+")
 	}
@@ -792,18 +796,18 @@ func parallelMatchesArgv(rule []string, args []callWord, depth int) bool {
 					if isParallelSep(arg) {
 						break
 					}
-					if arg.Literal && bashCommandMatchesArgv(rule, arg.Value, depth+1) {
+					if arg.Literal && bashCommandMatchesArgv(match, arg.Value, depth+1) {
 						return true
 					}
 				}
 			}
 			continue
 		}
-		if callMatchesArgv(rule, cmd, depth) {
+		if callMatchesArgv(match, cmd, depth) {
 			return true
 		}
 		if len(cmd) == 1 && cmd[0].Literal && depth < argvMaxNestedPayloads {
-			if bashCommandMatchesArgv(rule, cmd[0].Value, depth+1) {
+			if bashCommandMatchesArgv(match, cmd[0].Value, depth+1) {
 				return true
 			}
 		}
