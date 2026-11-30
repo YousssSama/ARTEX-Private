@@ -878,10 +878,16 @@ func (t *ToolSet) gateConstantOverview() []map[string]any {
 	if t.ts == nil {
 		return nil
 	}
-	nodes, err := t.ts.ListByKind(db.KindFact, 500)
+	nodes, err := t.ts.ListByKind(db.KindFact, ledgerOverviewFacts)
 	if err != nil {
 		return nil
 	}
+	return gateConstantOverviewFrom(nodes)
+}
+
+// gateConstantOverviewFrom builds the gate-constant ledger view from a window
+// of fact nodes (graph_overview shares one read across the three ledgers).
+func gateConstantOverviewFrom(nodes []*db.Node) []map[string]any {
 	var out []map[string]any
 	for _, n := range nodes {
 		gp, ok := isGateConstantNode(n)

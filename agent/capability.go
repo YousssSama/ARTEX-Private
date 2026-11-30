@@ -211,10 +211,16 @@ func (t *ToolSet) capabilityOverview() (held, required, closed []map[string]any)
 	if t.ts == nil {
 		return nil, nil, nil
 	}
-	nodes, err := t.ts.ListByKind(db.KindFact, 500)
+	nodes, err := t.ts.ListByKind(db.KindFact, ledgerOverviewFacts)
 	if err != nil {
 		return nil, nil, nil
 	}
+	return capabilityOverviewFrom(nodes)
+}
+
+// capabilityOverviewFrom builds the capability ledger view from a window of
+// fact nodes (graph_overview shares one read across the three ledgers).
+func capabilityOverviewFrom(nodes []*db.Node) (held, required, closed []map[string]any) {
 	for _, n := range nodes {
 		p, ok := isCapabilityNode(n)
 		if !ok {

@@ -28,7 +28,30 @@ const (
 	// worst case stays bounded. Folded members are excluded in SQL and do not
 	// count towards it.
 	recentFactsMaxScan = 2000
+	// ledgerOverviewFacts is the newest-facts window the capability,
+	// gate-constant and hypothesis ledger views read (one shared read).
+	ledgerOverviewFacts = 500
 )
+
+// overviewHotCovered returns the render-time hot set (coldGraph.hotSet over
+// node states and edges, no payload) when some member is covered by an active
+// digest, and an empty set otherwise: only covered members consult it, so a
+// graph without digests skips the whole-graph read.
+//
+// A recursive-CTE version of the walk (ancestors of live intents + their
+// direct children, restricted to the covered ids) was measured against this on
+// the 21k-node benchmark graph: ~30-36 ms either way, because the hot set spans
+// most of the graph, so the Go walk is kept.
+func overviewHotCovered(ts *db.ExplorationStore, covered map[int64]int64) (map[int64]bool, error) {
+	if len(covered) == 0 {
+		return map[int64]bool{}, nil
+	}
+	cg, err := loadColdGraph(ts)
+	if err != nil {
+		return map[int64]bool{}, err
+	}
+	return cg.hotSet(), nil
+}
 
 // overviewLineage reads the edges touching the given (displayed) nodes and
 // returns the lineage maps the overview renders: parentsOf (derived_from /
@@ -36,7 +59,7 @@ const (
 // and factFrom (fact/finding → producing intent). Every entry keyed by one of
 // ids is complete, because every edge with that id at either end is read.
 // Edges are sorted by (from, rel, to) so list order is deterministic.
-func overviewLineage(ts *db.ExplorationStore, ids []int64) (parentsOf, yieldsOf map[int64][]int64, factFrom map[int64]int64) {
+func overviewLineage(ts *db.ExplorationStore, ids []int64) (parentsOf, yieldsOf map[int64][]int64, factFrom map[int64]int64, err error) {
 	parentsOf = map[int64][]int64{}
 	yieldsOf = map[int64][]int64{}
 	factFrom = map[int64]int64{}
@@ -53,7 +76,7 @@ func overviewLineage(ts *db.ExplorationStore, ids []int64) (parentsOf, yieldsOf 
 	}
 	edges, err := ts.EdgesTouching(uniq)
 	if err != nil {
-		return
+		return parentsOf, yieldsOf, factFrom, err
 	}
 	sort.Slice(edges, func(i, j int) bool {
 		a, b := edges[i], edges[j]
@@ -82,7 +105,7 @@ func overviewLineage(ts *db.ExplorationStore, ids []int64) (parentsOf, yieldsOf 
 // (covered by an active digest while still cold). Hidden members are excluded
 // in SQL; ledger rows are filtered here with isHypothesisNode/isCapabilityNode
 // so the classification stays the one the ledger tools use.
-func recentVisibleFacts(ts *db.ExplorationStore, covered map[int64]int64, hot map[int64]bool, limit int) []*db.Node {
+func recentVisibleFacts(ts *db.ExplorationStore, covered map[int64]int64, hot map[int64]bool, limit int) ([]*db.Node, error) {
 	out := make([]*db.Node, 0, limit)
 	var exclude []int64
 	for id := range covered {
@@ -93,7 +116,10 @@ func recentVisibleFacts(ts *db.ExplorationStore, covered map[int64]int64, hot ma
 	cursor, scanned := int64(0), 0
 	for len(out) < limit && scanned < recentFactsMaxScan {
 		page, more, err := ts.ListByKindPageExcluding(db.KindFact, cursor, recentFactsPage, exclude)
-		if err != nil || len(page) == 0 {
+		if err != nil {
+			return out, err
+		}
+		if len(page) == 0 {
 			break
 		}
 		scanned += len(page)
@@ -114,7 +140,7 @@ func recentVisibleFacts(ts *db.ExplorationStore, covered map[int64]int64, hot ma
 		}
 		cursor = page[len(page)-1].ID
 	}
-	return out
+	return out, nil
 }
 
 // overviewTimer records how long each graph_overview section takes and logs
@@ -147,6 +173,14 @@ func (t *overviewTimer) mark(section string) {
 	now := time.Now()
 	t.attrs = append(t.attrs, section, now.Sub(t.last))
 	t.last = now
+}
+
+// attr adds one key/value to the timing log line.
+func (t *overviewTimer) attr(key string, value any) {
+	if !t.on {
+		return
+	}
+	t.attrs = append(t.attrs, key, value)
 }
 
 func (t *overviewTimer) done(ts *db.ExplorationStore, planning bool) {
