@@ -40,6 +40,7 @@ type Guard struct {
 	interceptor *intercept.Interceptor // optional; nil disables user-configured rules
 	targetOnly  bool                   // planner / main agent: built-in deny rules and target gate only, no user rules, no judge, no audit ring
 	gate        targetGate             // the target gate; nil without an interceptor
+	scanOutput  bool                   // refuse scanner runs that write no structured output file (workers)
 }
 
 // New creates a Guard without user-configured intercept rules (used for pentest
@@ -81,9 +82,34 @@ func (g *Guard) setGate(ic *intercept.Interceptor) {
 // Hooks returns the hook registry to attach to an agent session.
 func (g *Guard) Hooks() *hook.Registry { return g.reg }
 
+// RequireStructuredScanOutput makes g refuse a shell call that runs nmap,
+// nuclei, httpx or ffuf without writing a file in the format ingest_scan_output
+// parses, so scanner results reach the model through that deterministic parser
+// and not as raw text. Only the worker guard sets it: the worker is the agent
+// that has ingest_scan_output. Call it before the hooks are attached. It returns
+// g.
+func (g *Guard) RequireStructuredScanOutput() *Guard {
+	g.scanOutput = true
+	return g
+}
+
+// scanOutputMessage tells the model how to run the scanner it ran without a
+// structured output file.
+func scanOutputMessage(m intercept.ScanOutputMiss) string {
+	return "[ARTEX platform control, not target defense] The call was not executed. " + m.Scanner +
+		" results must go through the deterministic parser, not be read as raw text: add " + m.Flags +
+		" to the " + m.Scanner + " command (send its console output to /dev/null), then call ingest_scan_output with format " +
+		m.Format + " and that path. Do not read the output file itself."
+}
+
 func (g *Guard) preToolUse(ctx context.Context, ev hook.Event) hook.Result {
 	intercept.TouchStatefulHeartbeat(ctx)
 	cmd := toolAuditCommand(ev)
+	if g.scanOutput {
+		if m, ok := intercept.UnstructuredScan(ev.ToolName, ev.Input); ok {
+			return g.block(ev.ToolName, scanOutputMessage(m), cmd)
+		}
+	}
 	res := g.applyIntercept(ctx, ev, cmd)
 	if g.targetOnly {
 		// Not recorded on a pass: the audit ring is for the gated worker and chat

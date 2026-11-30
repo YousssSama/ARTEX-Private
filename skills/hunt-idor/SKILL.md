@@ -69,6 +69,14 @@ state.currentUser.organizationId
 - Multi-tenant SaaS apps with `org_id`, `account_id`, `business_id` params
 - Mobile apps (Burp the APK — mobile APIs often skip authorization checks)
 
+**Non-obvious reference types (don't stop at REST/GraphQL integer IDs):**
+- **gRPC / protobuf** — IDs live in binary messages. Enumerate methods with `grpcurl`, fetch `.proto` if server reflection is on, and confirm authz is re-checked on every method.
+- **Cloud presigned URLs (S3 / GCS / Azure)** — a presigned URL *is* a direct object reference. Tamper the object `Key=`/path, the query params, or `X-Amz-*` credentials; test cross-tenant replay and whether the backend re-validates ownership on GET.
+- **Observability traces (Jaeger / Zipkin / OpenTelemetry)** — `/api/v2/traces`, `/v1/traces` span attributes routinely leak user/org IDs. Harvest them, then replay against protected APIs.
+- **Policy-engine endpoints (OPA / Cedar)** — when authz is delegated to `POST /v1/data/.../allow`, fuzz the policy-input JSON directly for a missing owner/tenant check.
+- **WebSocket / Socket.io rooms** — room IDs are object references: `/socket.io/?room={id}`, `/api/rooms/{id}/join`.
+- **Mobile deep links & intent filters** that carry object IDs — try cross-app invocation.
+
 ---
 
 ## Step-by-Step Hunting Methodology
@@ -210,6 +218,34 @@ done
 
 ---
 
+## Parameter Manipulation Repertoire
+
+When a plain `id=1 → id=2` swap returns 403/404, run the full repertoire before concluding the endpoint is safe:
+
+| Technique | Example |
+|---|---|
+| Add a missing ID param | `GET /api/messages` → `GET /api/messages?user_id=<victim_uuid>` (infer the name from other requests, or discover with Arjun) |
+| Array wrap | `{"id":19}` → `{"id":[19]}` |
+| Nested-object wrap | `{"id":111}` → `{"id":{"id":111}}` |
+| Duplicate keys (JSON HPP) | `{"user_id":"attacker","user_id":"victim"}` — parser picks last/first |
+| File-type suffix | `/resource/123` → `/resource/123.json` / `.xml` / `.config` (Rails/Ruby routers differ by extension) |
+| Wildcard | `GET /api/users/*` (rare, cheap to try) |
+| Type swap | `account_id=<UUID>` → `account_id=123` and vice-versa |
+| Param-name swap | `album_id` → `account_id`; `userId` / `user_id` / `uid` / `account` |
+| JSON Patch / Merge Patch | fuzz RFC 6902 / RFC 7386 bodies for cross-user writes |
+| JWT / signed-cookie claims | tamper `sub`, `org_id`, `tenant_id` — the server may trust them without re-authorizing |
+
+## Blind & Side-Channel Detection
+
+A 403/404 is not always a dead end — the resource may still exist and leak through a side channel:
+
+- **Comparative response analysis** — diff status, body length and timing across three cases: a valid ID you own, a foreign ID, and a non-existent ID. A foreign ID that returns 403 where a non-existent one returns 404 confirms the resource exists (a resource-enumeration leak worth its own finding, even without the data).
+- **Cache / ETag probing** — `If-None-Match` and CDN cache keys can return `304` or a cache hit for a private resource you cannot read directly, confirming existence and sometimes serving stale private content.
+- **Out-of-band** — inject a collaborator URL into a modifiable reference (webhook target, avatar/export URL) and watch for the callback when the victim's context processes it.
+- **Auth-diff automation** — Burp **Autorize** / **AuthMatrix** replay every captured request under User B's session and flag the ones that don't drop to 403. Fastest sweep for a large app.
+
+---
+
 ## Common Root Causes
 
 1. **Missing ownership check in ORM queries**
@@ -279,6 +315,18 @@ done
 
 **Defense: Parameter filtering/WAF on common patterns**
 - Bypass: Try nested JSON `{"data": {"id": "VICTIM_ID"}}`, HTTP parameter pollution `?id=own_id&id=victim_id`, or parameter name variations `user_id`, `userId`, `uid`, `account`
+
+---
+
+## High-Value Endpoint Patterns
+
+Beyond generic `/users/{id}`, these endpoint classes turn an IDOR Critical and are frequently under-protected:
+
+- **Auth / MFA** — `/api/users/{id}/backup-codes`, `/api/users/{id}/totp-secret`, `/api/users/{id}/disable-2fa`, `/api/users/{id}/sessions`. Reading or resetting any of these → ATO.
+- **OAuth / OIDC** — `state`/`code` tampering on `/oauth/authorize`, token endpoints accepting another user's authorization code, PKCE `code_verifier` reuse.
+- **Notifications / webhooks** — `/api/notifications/settings/{user_id}`, `/api/webhooks/{id}/config` (cross-tenant config read/write), notification-history reads.
+- **Real-time / collaboration** — `/api/rooms/{id}/join`, `/api/live-sessions/{id}`, `/api/collaborative-docs/{id}`, Socket.io room IDs as direct references.
+- **Financial** — treat seemingly read-only objects as writable: `PUT`/`PATCH`/`DELETE` to change prices or order details, or trigger refunds (see Chain 6).
 
 ---
 
@@ -377,6 +425,30 @@ Cross-references:
 - `hunt-graphql` — Chains 3, 4
 - `hunt-misc` — Chain 5
 - `hunt-business-logic` — Chain 6
+
+---
+
+## Tooling & Automation
+
+- **Auth-diff** — Burp **Autorize** / **AuthMatrix** replay each request across roles and flag the missing 403s; the fastest way to sweep a whole app for horizontal and vertical IDOR.
+- **Parameter discovery** — **Arjun** / **Parameth** surface hidden ID params to add to requests that don't carry one.
+- **Endpoint discovery** — **Kiterunner** finds IDOR-prone routes not in the UI; always test the older API versions it surfaces (`/v1/` is often weaker than `/v3/`).
+- **API fuzzing** — **RESTler** (stateful REST), **GraphQLmap** (GraphQL), **grpcurl** (gRPC; disable reflection in prod but exploit it in test).
+- **CI-native BOLA** — **Pynt**, **StackHawk**, **RESTler** auto-generate IDOR/BOLA cases and can block merges; cite them in the remediation section.
+- **Enumeration** — Burp Intruder / Turbo Intruder for sequential IDs, or the short Python loop in Payload & Detection Patterns for a quick range sweep.
+
+---
+
+## Remediation (for the report)
+
+Pair the PoC with concrete fixes so triage lands the severity higher:
+
+- **Object-level authz, deny-by-default** — scope every query to owner *and* tenant at the first hop (`findOne({ _id: params.id, userId: req.user.id })`); fail closed.
+- **Never trust client-supplied IDs** — derive the acting user/org from the session, not from the body or a JWT claim the server doesn't re-verify.
+- **Per-field authz in GraphQL / gRPC** — not just the root resolver; cover aliases, fragments, batched and persisted queries.
+- **Indirect references** — per-session mapped tokens instead of raw DB IDs where feasible.
+- **Cache partitioning** — never serve cacheable `200`/`304` for private resources without partitioning CDN caches by auth header.
+- **Regression guard** — authorization unit/contract tests per endpoint and field, plus a CI BOLA scanner that fails the build.
 
 ---
 
