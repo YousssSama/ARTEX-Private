@@ -54,9 +54,30 @@ context_tasks AS (
 // none). ipLiteralDomains adds the "IP-literal domain inside an ip/cidr net"
 // branch used by scopeTargetCTE.
 func scopeAssetsCTE(scopeFrom, scopeWhere string, ipLiteralDomains bool) string {
+	return scopeRowsCTE(scopeFrom, scopeWhere) + `,
+scope_assets AS (` + scopeAssetBranches(ipLiteralDomains, `a.id`, `UNION`) + `
+)`
+}
+
+// scopeRowsCTE is the "scope_rows" CTE of scopeAssetsCTE alone.
+func scopeRowsCTE(scopeFrom, scopeWhere string) string {
+	return `
+scope_rows AS (
+  SELECT ts.kind, ts.company_id, ts.domain, ts.net, ts.value
+  FROM ` + scopeFrom + `
+  WHERE ` + scopeWhere + `
+)`
+}
+
+// scopeAssetBranches is the body of scope_assets: one index-driven branch per
+// scope kind, each selecting cols from assets a, joined with setOp. "a.id" and
+// UNION give the de-duplicated id set; a caller that aggregates its rows
+// anyway (the surfaces summary) can select more columns with UNION ALL and
+// skip the de-duplication.
+func scopeAssetBranches(ipLiteralDomains bool, cols, setOp string) string {
 	branch := func(assetExpr, op, scopeValue, kind string) string {
 		return `
-  SELECT a.id FROM assets a
+  SELECT ` + cols + ` FROM assets a
   WHERE ` + assetExpr + ` ` + op + ` ANY(ARRAY(SELECT ` + scopeValue + ` FROM scope_rows WHERE ` + kind + `))`
 	}
 	const ipKinds = `kind IN ('ip','cidr')`
@@ -73,15 +94,8 @@ func scopeAssetsCTE(scopeFrom, scopeWhere string, ipLiteralDomains bool) string 
 		branch(`lower(regexp_replace(COALESCE(a.icp,''), '[[:space:]]+', '', 'g'))`, `=`, `value`, `kind='icp'`),
 		branch(`lower(regexp_replace(COALESCE(a.app_icp,''), '[[:space:]]+', '', 'g'))`, `=`, `value`, `kind='icp'`),
 	)
-	return `
-scope_rows AS (
-  SELECT ts.kind, ts.company_id, ts.domain, ts.net, ts.value
-  FROM ` + scopeFrom + `
-  WHERE ` + scopeWhere + `
-),
-scope_assets AS (` + strings.Join(branches, `
-  UNION`) + `
-)`
+	return strings.Join(branches, `
+  `+setOp)
 }
 
 // contextScopeFrom is the scope rows of the current task and its direct sources.

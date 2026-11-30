@@ -110,6 +110,10 @@ type Engine struct {
 	paused   sync.Map // taskID -> bool, user-paused (planner + workers idle but loops alive)
 	deleting sync.Map // taskID -> bool, delete barrier (no new task-owned writes)
 	dropCnt  sync.Map // taskID -> *int64, running count of dropped (unpersistable) activity records
+	// worker pool (scale planner, engine_scale.go): the number of worker loops
+	// Run started, and how many of them are running a claimed intent.
+	poolSize    sync.Map // taskID -> int
+	busyWorkers sync.Map // taskID -> *atomic.Int64
 
 	// deleteMu makes installing the delete barrier atomic with registering a new
 	// task operation. Once BeginDelete returns, every admitted writer is reflected
@@ -347,6 +351,8 @@ func (e *Engine) StopTask(taskID string) {
 	e.llmCalls.Delete(taskID)
 	e.paused.Delete(taskID)
 	e.dropCnt.Delete(taskID)
+	e.poolSize.Delete(taskID)
+	e.busyWorkers.Delete(taskID)
 	e.plannerRound.Delete(taskID)
 	e.settling.Delete(taskID)
 	e.deadline.Delete(taskID)
@@ -886,6 +892,7 @@ func (e *Engine) Run(ctx context.Context, t *Task) {
 		return
 	}
 	e.touch(t.ID)
+	e.poolSize.Store(t.ID, workers)
 	runTaskRoutine(rt, func(loopCtx context.Context) { e.plannerLoop(loopCtx, t) })
 	runTaskRoutine(rt, func(loopCtx context.Context) { e.claimSweepLoop(loopCtx, t) })
 	for i := 0; i < workers; i++ {
@@ -991,8 +998,13 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 
 	// runRound runs one planning round (with debounce coalescing + the guards). src is only used to tell the trigger source apart in logs.
 	runRound := func(src string) {
-		// debounce: coalesce a burst of changes into one planning round
-		timer := time.NewTimer(e.debounce)
+		// debounce: coalesce a burst of changes into one planning round. With
+		// ARTEX_SCALE_PLANNER on, a burst of worker results while the whole pool
+		// is busy and the frontier already feeds it waits longer (roundDebounce);
+		// a human/control trigger arriving meanwhile cuts it back to the base.
+		wait := e.roundDebounce(t, src)
+		extended := wait > e.debounce
+		timer := time.NewTimer(wait)
 	drain:
 		for {
 			select {
@@ -1000,6 +1012,10 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 				timer.Stop()
 				return
 			case <-t.notify:
+				if extended && !deferrableTriggers(t.peekTriggers()) {
+					extended = false
+					resetPlannerTimer(timer, e.debounce)
+				}
 			case <-timer.C:
 				break drain
 			}
@@ -1093,6 +1109,9 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		}
 		taskIDInt, _ := strconv.ParseInt(t.ID, 10, 64)
 		pctx := e.budgetRoundCtx(e.plannerGateContext(ectx, t, intercept.DefaultTargetWaitBound), t, false)
+		// Worker pool state for the scale planner's adaptive add_intent cap
+		// (read only when ARTEX_SCALE_PLANNER is on).
+		pctx = agent.WithWorkerCapacity(pctx, e.workerCapacity(t.ID))
 		resets := t.planResets.Load()
 		e.BeginLLMCall(t.ID)
 		met, reason, err := planner.Plan(pctx, taskIDInt, e.m.assets, t.Store, t.Goal, triggers, t.TargetGuard.Hooks(), emit)
@@ -1284,6 +1303,9 @@ func (e *Engine) runWorkerStep(ctx context.Context, t *Task, name string, worker
 		return false
 	}
 	log.Printf("[worker %s] task %s claimed intent #%d", name, t.ID, intent.ID)
+	busy := e.busyCounter(t.ID)
+	busy.Add(1)
+	defer busy.Add(-1)
 	return e.runIntent(ctx, t, name, worker, intent, token, "", "")
 }
 

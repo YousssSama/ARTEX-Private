@@ -130,6 +130,33 @@ DROST_REPO=/path/to/drost-benchmarks python3 run_bench.py \
 `--deploy-only` brings a challenge up and prints its URL and flag without
 creating a task, to validate an install.
 
+## Scale planner A/B (`ARTEX_SCALE_PLANNER`)
+
+Compares planner quality on a large scope with the flag off and on. It needs an
+LLM profile and an authorized large target (hundreds of hosts), so it is a manual
+protocol, not part of CI.
+
+1. Two ARTEX instances (or two runs of one instance) on the same build, same model
+   profile, same worker count, same task timeout/budget and the same declared scope;
+   only `ARTEX_SCALE_PLANNER` differs (unset vs `1`). Run each arm at least three
+   times, interleaving the arms.
+2. After each pair of runs, compute the metrics read-only from the database:
+
+   ```bash
+   go run ./scripts/benchmark/plannermetrics -dsn "$ARTEX_PG_DSN" <task_off> <task_on>
+   ```
+
+   Per task (JSON) and side by side: planner rounds, intents and intents per round,
+   `duplicate_rate` (1 − distinct `normalizeDirection` summaries / intents) and
+   `duplicate_same_target_rate` (same, keyed on summary + anchored assets), surfaces
+   total/touched/with dead ends (the query the planner reads), coverage, confirmed and
+   actionable findings by severity, tokens (in/out/cache, planner share) from
+   `llm_usage`, tokens per hour and actionable findings per million tokens.
+3. Expected with the flag on: lower duplicate rates, a higher `surface_touched_pct`
+   at equal budget, more intents per round early on, fewer planner rounds per hour
+   while the pool is saturated, and no loss of actionable findings. Report the
+   per-run values with the spread, not only means.
+
 ## What this does not measure
 
 Single-run results are noisy (the fork of VulnHunter measured a 14x spread in
