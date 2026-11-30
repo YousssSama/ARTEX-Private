@@ -133,6 +133,16 @@ curl -s -X POST https://target.com/graphql \
   -d '{"query":"{ __schema { queryType { name } } }"}' | jq .
 ```
 
+**Ingest the schema into the asset graph** (instead of reading it): the parser needs the root type names
+and the arguments, so send this query, save the response, and call `ingest_scan_output` with
+`format: graphql-introspection`, `path: schema.json` and `base_url` set to the GraphQL endpoint. The endpoint
+becomes a POST asset whose parameters are `query.<field>`, `mutation.<field>` and `subscription.<field>`;
+`notable.mutations` lists the mutations with their argument types.
+```bash
+curl -s -X POST https://target.com/graphql -H "Content-Type: application/json" -o schema.json \
+  -d '{"query":"{ __schema { queryType { name } mutationType { name } subscriptionType { name } types { kind name fields(includeDeprecated: true) { name args { name type { kind name ofType { kind name ofType { kind name ofType { kind name } } } } } type { kind name ofType { kind name } } } } } }"}'
+```
+
 **Field suggestion probe (bypass blind introspection blocks):**
 ```graphql
 { unknownField }
