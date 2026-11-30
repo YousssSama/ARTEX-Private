@@ -699,6 +699,9 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		// Task credentials (#3): reuse user-declared test accounts, record
 		// self-registered ones so they are not forgotten.
 		t.saveTaskCredential(), t.listTaskCredentials(),
+		// diff_authz_response: replay one request under two identities and diff the
+		// responses to turn IDOR/BOLA from an artisanal test into a systematic primitive.
+		t.diffAuthzResponse(),
 		// Cross-work review: a worker can also reuse other works' observations to avoid
 		// duplicate work.
 		// search_all_worker_traces: no need to know an intent_id first — fish out matching

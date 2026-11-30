@@ -64,18 +64,19 @@ type Worker struct {
 	findingRecorder FindingRecorder
 	// triage is the advisory decision-model client for closed-list judgements,
 	// handed to the per-run ToolSet (see agent/triage.go). nil = off.
-	triage      TriageClient
-	prov        llm.Provider
-	model       string
-	workDir     string
-	proxyAddr   string
-	proxyCACert string            // recording proxy's CA cert path (for WebFetch HTTPS verify)
-	gateTraffic GateTrafficLookup // optional traffic lookup for constant-gate detector
-	webSearch   WebSearchOpts     // web_search tool backend selection (off by default)
-	tx          *transcript.Store // raw LLM conversation persistence (nil = off)
-	window      int               // context window in tokens (for compaction)
-	windowFn    func() int        // optional dynamic task-chain minimum
-	maxTurns    int               // max agent turns per run (0 = unlimited)
+	triage        TriageClient
+	prov          llm.Provider
+	model         string
+	workDir       string
+	proxyAddr     string
+	proxyCACert   string            // recording proxy's CA cert path (for WebFetch HTTPS verify)
+	gateTraffic   GateTrafficLookup // optional traffic lookup for constant-gate detector
+	authzReplayer AuthzReplayer     // optional replay backend for diff_authz_response (nil = tool disabled)
+	webSearch     WebSearchOpts     // web_search tool backend selection (off by default)
+	tx            *transcript.Store // raw LLM conversation persistence (nil = off)
+	window        int               // context window in tokens (for compaction)
+	windowFn      func() int        // optional dynamic task-chain minimum
+	maxTurns      int               // max agent turns per run (0 = unlimited)
 	// runTimeout is the wall-clock budget for the main exploration of one intent
 	// (0 = unlimited). When it fires, the run is cut and a settlement round is
 	// forced so already-identified facts get written back instead of being lost.
@@ -223,6 +224,10 @@ func (w *Worker) SetFactTraffic(FactTrafficLookup) {}
 
 // SetGateTraffic wires the optional traffic lookup used by the constant-gate detector.
 func (w *Worker) SetGateTraffic(l GateTrafficLookup) { w.gateTraffic = l }
+
+// SetAuthzReplayer wires the replay backend diff_authz_response uses (the recording
+// proxy). nil leaves the tool reporting it is not enabled.
+func (w *Worker) SetAuthzReplayer(r AuthzReplayer) { w.authzReplayer = r }
 
 // SetWebSearch selects the web_search backend for this worker (off by default).
 func (w *Worker) SetWebSearch(o WebSearchOpts) { w.webSearch = o }
@@ -561,6 +566,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	tsx.SetTriageClient(w.triage)
 	tsx.SetTaskID(taskID)
 	tsx.SetStatefulGuard(intercept.StatefulGuardFromContext(ctx))
+	tsx.SetAuthzReplayer(w.authzReplayer)
 	coverageEnabled := coverageOn(as, taskID)
 	tsx.SetCoverageEnabled(coverageEnabled)
 	if as != nil {

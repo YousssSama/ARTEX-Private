@@ -21,7 +21,17 @@ func TestDomainToolsDeclareNoTarget(t *testing.T) {
 	if targets := intercept.ExtractTargets("a_tool_the_gate_does_not_know", input); len(targets) == 0 {
 		t.Fatal("control: the input names targets, and an unknown tool is scanned")
 	}
+	// diff_authz_response is the exception: unlike the record-keeping domain tools it
+	// actually connects to the target (it replays the request under two identities),
+	// so the gate SHOULD read the url it declares and confine it to the approved
+	// scope. It is intentionally not in intercept.noTargetTools.
 	for _, seed := range seeds {
+		if seed.Key == "diff_authz_response" {
+			if targets := intercept.ExtractTargets(seed.Key, input); len(targets) == 0 {
+				t.Errorf("%s: a connecting tool must declare its url to the gate", seed.Key)
+			}
+			continue
+		}
 		if targets := intercept.ExtractTargets(seed.Key, input); len(targets) != 0 {
 			t.Errorf("%s: the gate reads targets %+v from a domain tool", seed.Key, targets)
 		}

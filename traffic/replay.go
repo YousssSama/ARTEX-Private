@@ -114,6 +114,7 @@ type ReplayResult struct {
 	// Headers are the response headers, keys sorted, every value kept.
 	Headers    []ReplayHeader
 	Raw        string // status line, headers and (possibly truncated) body
+	Body       string // response body alone, (possibly truncated) — same bytes Raw ends with
 	DurationMS int64
 	Truncated  bool // the body exceeded maxReplayResponse and was cut
 	// Recorded reports whether the proxy records this exchange: false for an
@@ -312,6 +313,7 @@ func (t *Traffic) Replay(ctx context.Context, req ReplayRequest) (ReplayResult, 
 		res.Truncated = true
 	}
 	res.DurationMS = time.Since(start).Milliseconds()
+	res.Body = string(data)
 	res.Raw = fmt.Sprintf("%s %s\n%s\n%s", resp.Proto, resp.Status, headerLines(resp.Header), data)
 	return res, nil
 }
