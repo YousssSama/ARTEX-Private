@@ -193,10 +193,16 @@ func (t *ToolSet) hypothesisOverview() (openList, closedList []map[string]any) {
 	if t.ts == nil {
 		return nil, nil
 	}
-	nodes, err := t.ts.ListByKind(db.KindFact, 500)
+	nodes, err := t.ts.ListByKind(db.KindFact, ledgerOverviewFacts)
 	if err != nil {
 		return nil, nil
 	}
+	return hypothesisOverviewFrom(nodes)
+}
+
+// hypothesisOverviewFrom builds the hypothesis ledger view from a window of
+// fact nodes (graph_overview shares one read across the three ledgers).
+func hypothesisOverviewFrom(nodes []*db.Node) (openList, closedList []map[string]any) {
 	for _, n := range nodes {
 		p, ok := isHypothesisNode(n)
 		if !ok {

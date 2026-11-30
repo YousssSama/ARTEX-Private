@@ -299,6 +299,83 @@ CREATE TABLE IF NOT EXISTS exploration_anchors (
 );
 CREATE INDEX IF NOT EXISTS idx_anchor_asset ON exploration_anchors(asset_id);
 
+-- graph_version: per-exploration change counter keying the graph_overview cache
+-- (migration 0025 for existing databases; see that file for the design notes).
+-- Deferred constraint triggers bump it once per writing transaction, at commit.
+-- A transaction that writes these tables and then ALTERs them must first run
+-- SET CONSTRAINTS ALL IMMEDIATE (pending trigger events block ALTER TABLE).
+CREATE TABLE IF NOT EXISTS exploration_graph_versions (
+    exploration_id BIGINT PRIMARY KEY REFERENCES explorations(id) ON DELETE CASCADE,
+    version        BIGINT NOT NULL DEFAULT 0
+);
+
+CREATE OR REPLACE FUNCTION bump_exploration_graph_version(exp BIGINT) RETURNS void AS $$
+DECLARE
+    flag TEXT;
+BEGIN
+    IF exp IS NULL THEN
+        RETURN;
+    END IF;
+    flag := 'artex.graph_version_bumped_' || exp;
+    IF current_setting(flag, true) = '1' THEN
+        RETURN;
+    END IF;
+    PERFORM set_config(flag, '1', true);
+    -- The EXISTS guard skips an exploration deleted in this same transaction
+    -- (the cascade fires these triggers too); inserting its row would violate
+    -- the foreign key at commit.
+    INSERT INTO exploration_graph_versions (exploration_id, version)
+    SELECT exp, 1 WHERE EXISTS (SELECT 1 FROM explorations WHERE id = exp)
+    ON CONFLICT (exploration_id)
+    DO UPDATE SET version = exploration_graph_versions.version + 1;
+END
+$$ LANGUAGE plpgsql;
+
+CREATE OR REPLACE FUNCTION exploration_graph_version_trg() RETURNS trigger AS $$
+DECLARE
+    exp BIGINT;
+BEGIN
+    IF TG_TABLE_NAME = 'exploration_anchors' THEN
+        SELECT n.exploration_id INTO exp FROM exploration_nodes n
+         WHERE n.id = CASE WHEN TG_OP = 'DELETE' THEN OLD.node_id ELSE NEW.node_id END;
+        PERFORM bump_exploration_graph_version(exp);
+        RETURN NULL;
+    END IF;
+    IF TG_OP <> 'INSERT' THEN
+        PERFORM bump_exploration_graph_version(OLD.exploration_id);
+    END IF;
+    IF TG_OP <> 'DELETE' THEN
+        PERFORM bump_exploration_graph_version(NEW.exploration_id);
+    END IF;
+    RETURN NULL;
+END
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trg_expnodes_graph_version ON exploration_nodes;
+CREATE CONSTRAINT TRIGGER trg_expnodes_graph_version
+    AFTER INSERT OR DELETE ON exploration_nodes
+    DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW EXECUTE FUNCTION exploration_graph_version_trg();
+DROP TRIGGER IF EXISTS trg_expnodes_graph_version_upd ON exploration_nodes;
+CREATE CONSTRAINT TRIGGER trg_expnodes_graph_version_upd
+    AFTER UPDATE ON exploration_nodes
+    DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW
+    WHEN ((to_jsonb(OLD) - ARRAY['updated_at','last_heartbeat_at','unclaim_token'])
+          IS DISTINCT FROM
+          (to_jsonb(NEW) - ARRAY['updated_at','last_heartbeat_at','unclaim_token']))
+    EXECUTE FUNCTION exploration_graph_version_trg();
+DROP TRIGGER IF EXISTS trg_expedges_graph_version ON exploration_edges;
+CREATE CONSTRAINT TRIGGER trg_expedges_graph_version
+    AFTER INSERT OR UPDATE OR DELETE ON exploration_edges
+    DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW EXECUTE FUNCTION exploration_graph_version_trg();
+DROP TRIGGER IF EXISTS trg_expanchors_graph_version ON exploration_anchors;
+CREATE CONSTRAINT TRIGGER trg_expanchors_graph_version
+    AFTER INSERT OR UPDATE OR DELETE ON exploration_anchors
+    DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW EXECUTE FUNCTION exploration_graph_version_trg();
+
 -- task_constraints: operator-authored operation constraints (allow/deny) for a task.
 -- Extracted by the goals decomposer at round 0 (from goal/description), editable at
 -- runtime by the main agent + the overview "Constraint Management" page. Injected into the planner/worker system

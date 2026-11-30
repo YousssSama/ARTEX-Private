@@ -83,6 +83,17 @@ binary via `server/webui_embed.go` when built with `-tags embedui`.
   admitted and the task context is cancelled once existing writers drain.
 - **Quiet mode:** an unchanged open-goal fingerprint suppresses redundant planning
   rounds while work is still in flight.
+- **graph_overview cache:** every planner round and every worker intent start build
+  `graphOverviewDataFor`. Its sections that depend only on the exploration graph are
+  cached in process (`agent/overview_cache.go`: LRU of 64 entries, 30 s TTL,
+  single-flight per key, deep copy on every read) under the key
+  (database, exploration, planning, graph version, traffic-binding flag). The graph
+  version (`exploration_graph_versions`, migration 0025) is bumped by deferred
+  constraint triggers on `exploration_nodes` (heartbeat-only updates excepted),
+  `exploration_edges` and `exploration_anchors`, once per transaction at commit, so
+  the counter row is locked only during commit. Clock-, asset-, lease-, credential-
+  and related-task-dependent sections are recomputed on every call.
+  `ARTEX_OVERVIEW_CACHE=0|false|off|no` disables the cache.
 
 ## 5. Trust boundaries
 

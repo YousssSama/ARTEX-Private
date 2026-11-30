@@ -361,6 +361,13 @@ INSERT INTO exploration_nodes(exploration_id, kind, state, owner)
 SELECT id, 'intent', 'running', 'work#1' FROM exp RETURNING id`).Scan(&legacy); err != nil {
 		t.Fatalf("insert legacy running intent: %v", err)
 	}
+	// The insert queued the deferred graph-version trigger events (migration
+	// 0025), and PostgreSQL refuses ALTER TABLE on a table with pending trigger
+	// events in the same transaction. A real upgrade runs schema.sql in its own
+	// transaction, so fire them now as a commit would.
+	if _, err := tx.Exec(`SET CONSTRAINTS ALL IMMEDIATE`); err != nil {
+		t.Fatal(err)
+	}
 
 	for run := 1; run <= 2; run++ {
 		if _, err := tx.Exec(schemaSQL); err != nil {

@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -229,31 +230,55 @@ func overviewBenchIntents() int {
 	return 5000
 }
 
-// BenchmarkGraphOverviewScale measures one planner-round overview
-// (graphOverviewDataFor, planning=true) on a large synthetic graph.
+// BenchmarkGraphOverviewScale measures one overview (graphOverviewDataFor)
+// on a large synthetic graph: planner (planning=true) and worker, with the
+// cache off, warm (repeated calls on an unchanged graph) and cold (one fact
+// written between calls, write excluded from the timing), plus the hot set.
 //
-//	ARTEX_PG_DSN=... go test ./agent -run '^$' -bench GraphOverviewScale -benchtime 10x
+//	ARTEX_PG_DSN=... go test ./agent -run '^$' -bench GraphOverviewScale -benchtime 20x
 func BenchmarkGraphOverviewScale(b *testing.B) {
 	g := seedOverviewScaleGraph(b, overviewBenchIntents(), 4, 40)
 	b.Logf("seeded nodes=%d edges=%d facts=%d findings=%d", g.nodes, g.edges, g.facts, g.findings)
 	tsx := NewToolSet(g.store, "planner")
 	ctx := context.Background()
 	// One warm overview with debug logging on prints the per-section timings.
+	b.Setenv(OverviewCacheEnv, "off")
 	_ = tsx.graphOverviewDataFor(ctx, true)
 	prev := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	_ = tsx.graphOverviewDataFor(ctx, true)
 	slog.SetDefault(prev)
-	b.Run("overview", func(b *testing.B) {
-		for i := 0; i < b.N; i++ {
-			_ = tsx.graphOverviewDataFor(ctx, true)
+	for _, planning := range []bool{true, false} {
+		name := "overview"
+		if !planning {
+			name = "overview_worker"
 		}
-	})
-	b.Run("overview_worker", func(b *testing.B) {
-		for i := 0; i < b.N; i++ {
-			_ = tsx.graphOverviewDataFor(ctx, false)
-		}
-	})
+		b.Run(name+"/nocache", func(b *testing.B) {
+			b.Setenv(OverviewCacheEnv, "off")
+			for i := 0; i < b.N; i++ {
+				_ = tsx.graphOverviewDataFor(ctx, planning)
+			}
+		})
+		b.Run(name+"/cached_warm", func(b *testing.B) {
+			b.Setenv(OverviewCacheEnv, "on")
+			_ = tsx.graphOverviewDataFor(ctx, planning)
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				_ = tsx.graphOverviewDataFor(ctx, planning)
+			}
+		})
+		b.Run(name+"/cached_after_write", func(b *testing.B) {
+			b.Setenv(OverviewCacheEnv, "on")
+			for i := 0; i < b.N; i++ {
+				b.StopTimer()
+				if _, err := g.store.AddNode(db.KindFact, map[string]any{"summary": fmt.Sprintf("bench write %d", i)}, 0, "confirmed", "worker-1", nil); err != nil {
+					b.Fatal(err)
+				}
+				b.StartTimer()
+				_ = tsx.graphOverviewDataFor(ctx, planning)
+			}
+		})
+	}
 	b.Run("hot_set", func(b *testing.B) {
 		for i := 0; i < b.N; i++ {
 			cg, err := loadColdGraph(g.store)
@@ -263,4 +288,69 @@ func BenchmarkGraphOverviewScale(b *testing.B) {
 			_ = cg.hotSet()
 		}
 	})
+}
+
+// BenchmarkGraphVersionTriggerWrites measures what the graph-version triggers
+// add to writing 5000 facts, as one bulk transaction (5 INSERTs of 1000 rows)
+// and as 5000 single-fact commits, with the triggers on and off (off through
+// session_replication_role=replica on a dedicated connection, which needs a
+// superuser; the off variants are skipped otherwise). Single commits run with
+// synchronous_commit=off so the WAL flush does not drown the trigger cost.
+//
+//	ARTEX_PG_DSN=... go test ./agent -run '^$' -bench GraphVersionTriggerWrites -benchtime 5x
+func BenchmarkGraphVersionTriggerWrites(b *testing.B) {
+	g := seedOverviewScaleGraph(b, 10, 1, 0)
+	d := g.store.Database()
+	ctx := context.Background()
+	const facts = 5000
+	payload := `{"summary":"bench fact: endpoint answered 200","confidence":"observed","source":"tool_output"}`
+	bulk := func(b *testing.B, conn *sql.Conn) {
+		tx, err := conn.BeginTx(ctx, nil)
+		if err != nil {
+			b.Fatal(err)
+		}
+		for k := 0; k < facts/1000; k++ {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO exploration_nodes (exploration_id, kind, payload, state, origin)
+SELECT $1, 'fact', $2::jsonb, 'confirmed', 'worker-1' FROM generate_series(1,1000)`, g.store.ID(), payload); err != nil {
+				b.Fatal(err)
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			b.Fatal(err)
+		}
+	}
+	single := func(b *testing.B, conn *sql.Conn) {
+		for k := 0; k < facts; k++ {
+			if _, err := conn.ExecContext(ctx, `INSERT INTO exploration_nodes (exploration_id, kind, payload, state, origin) VALUES ($1,'fact',$2::jsonb,'confirmed','worker-1')`, g.store.ID(), payload); err != nil {
+				b.Fatal(err)
+			}
+		}
+	}
+	for _, mode := range []struct {
+		name string
+		role string
+	}{{"triggers_on", "origin"}, {"triggers_off", "replica"}} {
+		for _, shape := range []struct {
+			name string
+			fn   func(*testing.B, *sql.Conn)
+		}{{"bulk_tx_5000", bulk}, {"single_commits_5000", single}} {
+			b.Run(shape.name+"/"+mode.name, func(b *testing.B) {
+				conn, err := d.Conn(ctx)
+				if err != nil {
+					b.Fatal(err)
+				}
+				defer conn.Close()
+				if _, err := conn.ExecContext(ctx, `SET session_replication_role = `+mode.role); err != nil {
+					b.Skipf("cannot set session_replication_role=%s: %v", mode.role, err)
+				}
+				defer func() { _, _ = conn.ExecContext(ctx, `RESET session_replication_role; RESET synchronous_commit`) }()
+				if _, err := conn.ExecContext(ctx, `SET synchronous_commit = off`); err != nil {
+					b.Fatal(err)
+				}
+				for i := 0; i < b.N; i++ {
+					shape.fn(b, conn)
+				}
+			})
+		}
+	}
 }

@@ -519,9 +519,84 @@ func (t *ToolSet) graphOverviewData() map[string]any {
 func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[string]any {
 	tm := newOverviewTimer(ctx)
 	defer tm.done(t.ts, planning)
-	out := map[string]any{}
+	// Sections that depend only on the exploration graph, possibly served by
+	// the graph-version keyed cache (overview_cache.go). Everything below them
+	// depends on something else (clock, root row, other tasks, assets, leases,
+	// credentials) and is computed on every call.
+	out := t.graphOverviewGraphSections(ctx, planning, tm)
+	// frontier_ready counts open intents whose not_before has passed: it moves
+	// with the clock, not with the graph.
+	if ready, err := t.ts.CountReadyIntents(); err == nil {
+		out["frontier_ready"] = ready
+	}
+	tm.mark("frontier_ready")
+	// the original task (root) so the planner always has it, not just the
+	// decomposed goals. The explorations row is not covered by the graph
+	// version (retarget rewrites the goal), so it is read every time.
+	if description, goal, err := t.ts.Root(); err == nil {
+		task := map[string]any{}
+		if d := strings.TrimSpace(description); d != "" {
+			task["description"] = d
+		}
+		if g := strings.TrimSpace(goal); g != "" {
+			task["goal"] = g
+		}
+		if len(task) > 0 {
+			out["task"] = task
+		}
+	}
+	tm.mark("root")
+	// Direct source tasks are a live, read-only blackboard view (other
+	// explorations, not covered by this graph's version).
+	out["related_tasks"] = t.relatedTaskOverviews()
+	tm.mark("related_tasks")
+	t.overviewLiveSections(out, tm)
+	return out
+}
+
+// graphOverviewGraphSections returns the overview sections that depend only
+// on this exploration's graph (and on planning / the traffic-binding flag),
+// from the cache when it is enabled and holds this graph version.
+func (t *ToolSet) graphOverviewGraphSections(ctx context.Context, planning bool, tm *overviewTimer) map[string]any {
+	if !overviewCacheEnabled() {
+		out, _ := t.computeGraphSections(ctx, planning, tm)
+		tm.attr("cache", "off")
+		return out
+	}
+	ver, err := t.ts.GraphVersion(ctx)
+	if err != nil {
+		out, _ := t.computeGraphSections(ctx, planning, tm)
+		tm.attr("cache", "version_error")
+		return out
+	}
+	key := overviewCacheKey{db: t.ts.Database(), exp: t.ts.ID(), planning: planning, version: ver, trafficRefs: findingTrafficBindingEnabled()}
+	out, hit := graphOverviewCache.get(ctx, key, func() (map[string]any, bool) {
+		// The result may be shared with concurrent callers and stored, so one
+		// caller's cancellation must not truncate it.
+		return t.computeGraphSections(context.WithoutCancel(ctx), planning, tm)
+	})
+	if hit {
+		tm.mark("graph_sections_cached")
+		tm.attr("cache", "hit")
+	} else {
+		tm.attr("cache", "miss")
+	}
+	return out
+}
+
+// computeGraphSections computes the graph-only overview sections. complete is
+// false when any read failed, so a degraded result is never cached.
+func (t *ToolSet) computeGraphSections(ctx context.Context, planning bool, tm *overviewTimer) (out map[string]any, complete bool) {
+	out = map[string]any{}
+	failed := false
+	note := func(err error) {
+		if err != nil {
+			failed = true
+		}
+	}
 	// goals summary folded in so the planner needn't call list_goals each round.
-	goals, _ := t.ts.PlanningGoalsContext(ctx, 100)
+	goals, err := t.ts.PlanningGoalsContext(ctx, 100)
+	note(err)
 	gsum := make([]map[string]any, 0, len(goals))
 	for _, g := range goals {
 		var p map[string]any
@@ -534,16 +609,17 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 		gsum = append(gsum, map[string]any{"id": g.ID, "state": g.State, "text": text})
 	}
 	out["goals"] = gsum
-	if ready, err := t.ts.CountReadyIntents(); err == nil {
-		out["frontier_ready"] = ready
-	}
 	if planning {
 		t.planningFocusOverview(ctx, out)
+		if out["goals_count_error"] != nil || out["planning_continuations_error"] != nil {
+			failed = true
+		}
 	}
 	// hints: strategic hints attached to the graph by the human/main agent via
 	// add_hint; folded in so the planner reads them every round when generating
 	// intents (otherwise they'd be write-only).
-	hints, _ := t.ts.ListByKind(db.KindHint, 50)
+	hints, err := t.ts.ListByKind(db.KindHint, 50)
+	note(err)
 	hsum := make([]map[string]any, 0, len(hints))
 	for _, h := range hints {
 		var p map[string]any
@@ -563,24 +639,24 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 	// §6 render-time revival check: a covered member that has become hot again (a new
 	// intent derived from it) must reappear this round — so `hidden` folds a member out
 	// only when it is covered AND still cold.
-	covered, _ := t.ts.CoveredMembers()
+	covered, err := t.ts.CoveredMembers()
+	note(err)
 	// Render-time hot set (ancestor of a live intent / fact under a live intent),
 	// computed from node states only (no payload). It only matters for covered
 	// members, so a graph without digests skips it entirely.
-	hotAtRender := map[int64]bool{}
-	if len(covered) > 0 {
-		if cg, err := loadColdGraph(t.ts); err == nil {
-			hotAtRender = cg.hotSet()
-		}
-	}
+	hotAtRender, err := overviewHotCovered(t.ts, covered)
+	note(err)
 	hidden := func(id int64) bool { _, c := covered[id]; return c && !hotAtRender[id] }
 	tm.mark("cold_graph")
 	const openIntentsCap = 30
-	fr, _ := t.ts.Frontier(openIntentsCap) // priority DESC, id ASC — the top N by priority; the real total is in frontier_open
+	fr, err := t.ts.Frontier(openIntentsCap) // priority DESC, id ASC — the top N by priority; the real total is in frontier_open
+	note(err)
 	// running and finished intents are filtered by state in SQL, so an old running
 	// intent is no longer hidden behind the newest 300 intents of any state.
-	running, _ := t.ts.ListByKindStates(db.KindIntent, []string{"running"}, overviewRunningIntentsCap)
-	finished, _ := t.ts.ListByKindStates(db.KindIntent, []string{"done", "blocked", "exhausted"}, overviewFinishedIntentsWindow)
+	running, err := t.ts.ListByKindStates(db.KindIntent, []string{"running"}, overviewRunningIntentsCap)
+	note(err)
+	finished, err := t.ts.ListByKindStates(db.KindIntent, []string{"done", "blocked", "exhausted"}, overviewFinishedIntentsWindow)
+	note(err)
 	recentDone := make([]*db.Node, 0, len(finished))
 	for _, n := range finished {
 		if hidden(n.ID) {
@@ -592,6 +668,7 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 	// making the planner unable to cite the human hold and prone to redispatch.
 	// Filter in SQL, so an old paused intent is not hidden by newer terminal work.
 	paused, pausedTotal, pausedErr := t.ts.NodesPage(db.NodeFilter{Kinds: []string{db.KindIntent}, States: []string{"paused"}}, 1, 100)
+	note(pausedErr)
 	// done_intents_total: the total number of finished intents (done/blocked/exhausted),
 	// named in parallel with recent_done_intents — the latter is just its newest windowed
 	// view. Side by side the two keys are self-describing: "you're seeing N of total", so
@@ -599,12 +676,15 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 	// no extra explanation needed in the prompt.
 	if dt, err := t.ts.CountFinishedIntents(); err == nil {
 		out["done_intents_total"] = dt
+	} else {
+		failed = true
 	}
 	// frontier_open: the real total of open intents (open_intents is just the top-N-by-priority truncated view).
 	if fo, err := t.ts.CountOpenIntents(); err == nil {
 		out["frontier_open"] = fo
 	} else {
 		out["frontier_open"] = len(fr)
+		failed = true
 	}
 	tm.mark("intents")
 	// findings (confirmed vulns) and facts (worker exploration results) are
@@ -613,7 +693,8 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 	// via node_detail(id). Only the displayed windows are loaded; the totals
 	// are counted in SQL.
 	const findingListCap = 10
-	vulnNodes, _ := t.ts.ListByKind(db.KindFinding, findingListCap) // newest first
+	vulnNodes, err := t.ts.ListByKind(db.KindFinding, findingListCap) // newest first
+	note(err)
 	// findings_total is what goal judgment reads. A false_positive, duplicate,
 	// or ignored triage label is not an open finding, so it does not count.
 	// finding_list still shows those rows, with status, so the planner can see them.
@@ -621,12 +702,14 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 		out["findings_total"] = n
 	} else {
 		out["findings_total"] = countActionableFindings(vulnNodes)
+		failed = true
 	}
 	// number of exploration facts/conclusions (including negative conclusions)
 	if n, err := t.ts.CountByKind(db.KindFact); err == nil {
 		out["facts"] = n
 	} else {
 		out["facts"] = 0
+		failed = true
 	}
 	// Stagnation surfacing (#99): repeated finished directions with no findings
 	// since their first attempt. Self-describing payload — the instruction ships
@@ -640,7 +723,8 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 		}
 	}
 	const recentFactsCap = 20
-	factNodes := recentVisibleFacts(t.ts, covered, hotAtRender, recentFactsCap)
+	factNodes, err := recentVisibleFacts(t.ts, covered, hotAtRender, recentFactsCap)
+	note(err)
 	// recent_done_intents: the latest window (≤N) of non-folded finished intents
 	// (recentDone is already id-DESC). For older ones see the done_intents_total count
 	// + node_detail(id).
@@ -660,7 +744,8 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 			shownIDs = append(shownIDs, n.ID)
 		}
 	}
-	parentsOf, yieldsOf, factFrom := overviewLineage(t.ts, shownIDs)
+	parentsOf, yieldsOf, factFrom, err := overviewLineage(t.ts, shownIDs)
+	note(err)
 	tm.mark("edges")
 	out["open_intents"] = compactIntents(fr, parentsOf, yieldsOf)
 	out["running_intents"] = compactIntents(running, parentsOf, yieldsOf)
@@ -725,32 +810,20 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 	// capped at N; truncated older digests are given as bare ids (still expandable via
 	// expand_digest) so the cold region's only exit doesn't grow without bound.
 	const coldDigestsCap = 15
-	if cds, more := coldDigestsRecent(t.ts, coldDigestsCap); len(cds) > 0 {
+	cds, more, err := coldDigestsRecent(t.ts, coldDigestsCap)
+	note(err)
+	if len(cds) > 0 {
 		out["cold_digests"] = cds // [{id, body, member_count}] — read body directly (§6.1)
 		if len(more) > 0 {
 			out["cold_digests_more"] = more // ids of truncated older digests; expand with expand_digest(id)
 		}
 	}
 	tm.mark("cold_digests")
-	// the original task (root) so the planner always has it, not just the
-	// decomposed goals.
-	if description, goal, err := t.ts.Root(); err == nil {
-		task := map[string]any{}
-		if d := strings.TrimSpace(description); d != "" {
-			task["description"] = d
-		}
-		if g := strings.TrimSpace(goal); g != "" {
-			task["goal"] = g
-		}
-		if len(task) > 0 {
-			out["task"] = task
-		}
-	}
-	tm.mark("root")
-	// Direct source tasks are a live, read-only blackboard view. Keep their
-	// summaries in a separate field so their intents never enter this task's
-	// frontier or get mistaken for locally claimable work.
-	if heldCap, reqCap, closedCap := t.capabilityOverview(); len(heldCap) > 0 || len(reqCap) > 0 || len(closedCap) > 0 {
+	// The capability, gate-constant and hypothesis ledgers are fact rows; the
+	// three views share one read of the newest 500 facts.
+	ledgerFacts, err := t.ts.ListByKind(db.KindFact, ledgerOverviewFacts)
+	note(err)
+	if heldCap, reqCap, closedCap := capabilityOverviewFrom(ledgerFacts); len(heldCap) > 0 || len(reqCap) > 0 || len(closedCap) > 0 {
 		if len(heldCap) > 0 {
 			out["capabilities_held"] = heldCap
 		}
@@ -761,10 +834,10 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 			out["capabilities_closed"] = closedCap
 		}
 	}
-	if gcs := t.gateConstantOverview(); len(gcs) > 0 {
+	if gcs := gateConstantOverviewFrom(ledgerFacts); len(gcs) > 0 {
 		out["gate_constants"] = gcs
 	}
-	if openHyp, closedHyp := t.hypothesisOverview(); len(openHyp) > 0 || len(closedHyp) > 0 {
+	if openHyp, closedHyp := hypothesisOverviewFrom(ledgerFacts); len(openHyp) > 0 || len(closedHyp) > 0 {
 		if len(openHyp) > 0 {
 			out["open_hypotheses"] = openHyp
 		}
@@ -773,8 +846,13 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 		}
 	}
 	tm.mark("ledgers")
-	out["related_tasks"] = t.relatedTaskOverviews()
-	tm.mark("related_tasks")
+	return out, !failed
+}
+
+// overviewLiveSections adds the overview sections read from outside the
+// exploration graph — asset coverage, live mutation leases, task credentials —
+// which are never cached.
+func (t *ToolSet) overviewLiveSections(out map[string]any, tm *overviewTimer) {
 	// coverage: a rough reference for asset test coverage — among the assets inside
 	// the scope (task_scope), the share touched by facts + by_type (total/tested per
 	// type). To see the concrete untested assets, the agent calls list_untested_assets
@@ -825,7 +903,6 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 		out["task_credentials"] = creds
 		out["task_credentials_note"] = "test accounts for this task; use the matching entry for authenticated testing instead of registering a new account; entries with an empty password mean you must register that account first (strong unique password) and record it via save_task_credential; ALWAYS record accounts you register via save_task_credential"
 	}
-	return out
 }
 
 func inheritedMap(m map[string]any, sourceTaskID int64) map[string]any {
@@ -1004,7 +1081,7 @@ func (t *ToolSet) relatedTaskOverviews() []map[string]any {
 		for _, n := range recentDone {
 			lineageIDs = append(lineageIDs, n.ID)
 		}
-		parentsOf, yieldsOf, factFrom := overviewLineage(ts, lineageIDs)
+		parentsOf, yieldsOf, factFrom, _ := overviewLineage(ts, lineageIDs)
 		var fromIDs []int64
 		for _, fact := range facts {
 			if from := factFrom[fact.ID]; from > 0 {
@@ -1085,7 +1162,7 @@ func (t *ToolSet) relatedTaskOverviews() []map[string]any {
 		// §2 cross-task: the source task's folded cold region, read-only, newest-member
 		// first & capped like the current task's. Members (and overflow digests) are
 		// resolvable via expand_digest(id)/node_detail(id), which search source tasks.
-		if cds, more := coldDigestsRecent(ts, relatedOverviewMaxDigestsPerSource); len(cds) > 0 {
+		if cds, more, _ := coldDigestsRecent(ts, relatedOverviewMaxDigestsPerSource); len(cds) > 0 {
 			for _, cd := range cds {
 				cd["inherited"] = true
 				cd["source_task_id"] = source.Task.TaskID

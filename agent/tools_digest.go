@@ -42,10 +42,10 @@ func (t *ToolSet) digestMemberEntry(store *db.ExplorationStore, id int64) map[st
 // stay reachable via expand_digest even when not shown inline — cold_digests is the
 // only exit for folded cold nodes. Shared by the current task overview and the
 // read-only related-task overview (§2 cross-task reuse).
-func coldDigestsRecent(store *db.ExplorationStore, cap int) (shown []map[string]any, moreIDs []int64) {
+func coldDigestsRecent(store *db.ExplorationStore, cap int) (shown []map[string]any, moreIDs []int64, err error) {
 	ads, err := store.ActiveDigests()
 	if err != nil || len(ads) == 0 {
-		return nil, nil
+		return nil, nil, err
 	}
 	type dg struct {
 		id        int64
@@ -58,7 +58,10 @@ func coldDigestsRecent(store *db.ExplorationStore, cap int) (shown []map[string]
 			Body string `json:"body"`
 		}
 		_ = json.Unmarshal(d.Payload, &p)
-		ms, _ := store.DigestMembers(d.ID) // sorted asc → last = freshest
+		ms, merr := store.DigestMembers(d.ID) // sorted asc → last = freshest
+		if merr != nil {
+			err = merr
+		}
 		var fresh int64
 		if len(ms) > 0 {
 			fresh = ms[len(ms)-1]
@@ -77,7 +80,7 @@ func coldDigestsRecent(store *db.ExplorationStore, cap int) (shown []map[string]
 			moreIDs = append(moreIDs, it.id)
 		}
 	}
-	return shown, moreIDs
+	return shown, moreIDs, err
 }
 
 // hiddenMembersFor returns a predicate telling whether a member is hidden (folded

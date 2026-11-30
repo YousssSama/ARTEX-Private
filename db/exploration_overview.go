@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"fmt"
 	"unicode"
 )
@@ -144,4 +145,19 @@ ORDER BY id DESC LIMIT $5`, s.expID, kind, before, exclude, limit+1)
 		nodes = nodes[:limit]
 	}
 	return nodes, hasMore, nil
+}
+
+// Database returns the handle this store reads through. Process-local caches
+// key on it so two handles (two databases) never share an entry.
+func (s *ExplorationStore) Database() *DB { return s.db }
+
+// GraphVersion returns this exploration's graph change counter (migration
+// 0025): it moves in the same transaction as any committed change to the
+// exploration's nodes (heartbeat-only updates excepted), edges or anchors, so
+// two reads returning the same value saw the same graph. An exploration whose
+// graph was never written reads 0.
+func (s *ExplorationStore) GraphVersion(ctx context.Context) (int64, error) {
+	var v int64
+	err := s.db.QueryRowContext(ctx, `SELECT COALESCE((SELECT version FROM exploration_graph_versions WHERE exploration_id=$1), 0)`, s.expID).Scan(&v)
+	return v, err
 }
