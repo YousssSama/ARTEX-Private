@@ -36,9 +36,13 @@ type scanIngest struct {
 	Events, Ports, Skipped, Oversized, OverCap int
 	Truncated                                  bool
 	hosts, urls                                map[string]bool
-	Assets                                     []assetInputItem
-	Facts                                      []factItem
-	Notable                                    map[string][]string
+	origins                                    map[string]bool // service assets already added by addOrigin
+	// Base is the validated base_url of the call: the location of an API
+	// description (openapi) or the GraphQL endpoint (graphql-introspection).
+	Base    *url.URL
+	Assets  []assetInputItem
+	Facts   []factItem
+	Notable map[string][]string
 }
 
 func newScanIngest() *scanIngest {

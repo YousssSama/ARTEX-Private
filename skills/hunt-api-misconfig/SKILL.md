@@ -228,6 +228,12 @@ NSwag is the Swagger/OpenAPI toolchain for ASP.NET Core. Default routes (`/swagg
 
 Tools: `kiterunner` natively eats OpenAPI; `sj` (Swagger Jacker), `apidetector`, `XSSwagger`.
 
+Once a spec answers, save it and call `ingest_scan_output` with `format: openapi` and `base_url` set to the
+spec's URL: each operation becomes an endpoint asset with its parameters (the hunt skills and the
+fresh-surface detection pick them up from there), and `notable.no_auth` lists the operations that opt out of
+the spec's security scheme. Servers on another host are third-party and are not ingested; when the API lives
+on another host of the target, ingest again with `base_url` on that host.
+
 ### Attack chains
 
 **A. Spec disclosure → mass IDOR / BOLA.** Spec lists every `GET /api/v1/users/{userId}/...`. `jq '.paths | keys' swagger.json` → swap `{userId}` for victim's ID via Autorize/`ffuf -mc 200`. Common case: spec leaks `/api/admin/users/{id}/reset-password` documented but missing `[Authorize(Roles="Admin")]` on the controller — low-priv ATO.

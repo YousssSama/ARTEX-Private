@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/Autumn-27/artex/db"
@@ -272,5 +273,91 @@ func TestIngestScanOutputUserinfoPG(t *testing.T) {
 		if hasScanCreds(string(f.Payload)) {
 			t.Fatalf("fact keeps credentials: %s", f.Payload)
 		}
+	}
+}
+
+// ingest_scan_output (PG), API descriptions: an OpenAPI document and a GraphQL
+// introspection response become endpoint rows with their parameters; the
+// third-party server writes no row; base_url is required; re-ingesting adds no
+// row and no fact.
+func TestIngestScanOutputAPISpecPG(t *testing.T) {
+	d := testDB(t)
+	t.Cleanup(func() { _ = d.Close() })
+	task, err := d.CreateTaskWithOptions("ingest_scan_output_spec", "spec-ingest.example.com", db.TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const assetsWhere = `domain LIKE '%spec-ingest.example.com' OR url LIKE '%spec-ingest.example.com%' OR url LIKE '%payments-vendor%'`
+	t.Cleanup(func() {
+		_ = d.DeleteTask(task.ID)
+		_, _ = d.Exec(`DELETE FROM assets WHERE ` + assetsWhere)
+	})
+	store := d.Exploration(task.ExplorationID)
+	tsx := NewToolSet(store, "worker-1")
+	tsx.SetTaskID(task.ID)
+	tsx.SetAssetStore(d.Assets(), d.Companies())
+	dir := t.TempDir()
+	for name, body := range map[string]string{"openapi.json": openAPI3Fixture, "schema.json": graphqlFixture} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tool := tsx.ingestScanOutput()
+	call := func(format, path, base string) (map[string]any, actool.Result) {
+		t.Helper()
+		in, _ := json.Marshal(map[string]string{"format": format, "path": path, "base_url": base})
+		res, err := tool.Call(context.Background(), in, &actool.ToolContext{WorkingDir: dir})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out map[string]any
+		_ = json.Unmarshal([]byte(res.Flatten()), &out)
+		return out, res
+	}
+	if _, res := call("openapi", "openapi.json", ""); !res.IsError || !strings.Contains(res.Flatten(), "base_url is required") {
+		t.Fatalf("no base_url: %s", res.Flatten())
+	}
+	count := func(q string) int {
+		t.Helper()
+		var n int
+		if err := d.QueryRow(q).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	for _, pass := range []int{1, 2} {
+		out, res := call("openapi", "openapi.json", "https://spec-ingest.example.com/docs/openapi.json")
+		wantFacts := 2.0
+		if pass == 2 {
+			wantFacts = 0
+		}
+		if res.IsError || out["assets_written"] != 6.0 || out["facts_written"] != wantFacts || out["asset_errors"] != nil {
+			t.Fatalf("openapi pass %d: %s", pass, res.Flatten())
+		}
+		out, res = call("graphql-introspection", "schema.json", "https://spec-ingest.example.com/graphql")
+		if res.IsError || out["assets_written"] != 2.0 || out["facts_written"] != wantFacts/2 || out["asset_errors"] != nil {
+			t.Fatalf("graphql pass %d: %s", pass, res.Flatten())
+		}
+	}
+	if n := count(`SELECT count(*) FROM assets WHERE type='endpoint' AND (` + assetsWhere + `)`); n != 6 {
+		t.Fatalf("%d endpoint rows, want 6", n)
+	}
+	if n := count(`SELECT count(*) FROM assets WHERE url LIKE '%payments-vendor%' OR url LIKE '%staging.%'`); n != 0 {
+		t.Fatalf("%d rows for a third-party server", n)
+	}
+	var params string
+	if err := d.QueryRow(`SELECT array_to_string(ARRAY(SELECT p->>'location' || ':' || (p->>'name') FROM unnest(params) p ORDER BY 1), ',')
+		FROM assets WHERE type='endpoint' AND method='PUT' AND url LIKE 'https://spec-ingest.example.com/api/v1/users/%'`).Scan(&params); err != nil {
+		t.Fatal(err)
+	}
+	if params != "body:email,body:role,path:id" {
+		t.Fatalf("PUT /users/{id} params %q", params)
+	}
+	if err := d.QueryRow(`SELECT array_to_string(ARRAY(SELECT p->>'name' FROM unnest(params) p ORDER BY 1), ',')
+		FROM assets WHERE type='endpoint' AND method='POST' AND url='https://spec-ingest.example.com/graphql'`).Scan(&params); err != nil {
+		t.Fatal(err)
+	}
+	if params != "mutation.updateRole,query.user" {
+		t.Fatalf("graphql params %q", params)
 	}
 }

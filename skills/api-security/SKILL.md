@@ -21,8 +21,9 @@ Attribution: adapted from the `api-security` playbook of [zhaoxuya520/reverse-sk
 ### Phase 1: discovery (handoff from api-recon)
 
 - Spec sources: `/swagger.json`, `/openapi.json`, `/api-docs`, `/graphql`, JS bundles, robots.txt.
+- A spec you find goes into the asset graph, not into your context: save it (`curl -s -o openapi.json <url>`) and call `ingest_scan_output` with `format: openapi` (JSON or YAML, OpenAPI 3 or Swagger 2) and `base_url` set to the URL you fetched it from. Every operation becomes an endpoint asset with its parameters, and operations that opt out of authentication (`security: []`) come back under `notable.no_auth`: test those first.
 - Undocumented path brute force: ffuf or kiterunner with API wordlists.
-- GraphQL introspection, three tiers: the full introspection query; a trimmed query if the full one is blocked; minimal `__schema { types { name } }` as the last probe.
+- GraphQL introspection, three tiers: the full introspection query; a trimmed query if the full one is blocked; minimal `__schema { types { name } }` as the last probe. Save a successful response to a file and call `ingest_scan_output` with `format: graphql-introspection` and `base_url` set to the GraphQL endpoint (see hunt-graphql for the query it needs).
 
 ### Phase 2: authentication
 
