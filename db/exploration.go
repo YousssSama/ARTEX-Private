@@ -1096,7 +1096,10 @@ func (s *ExplorationStore) Edges(limit int) ([]Edge, error) {
 	if limit <= 0 {
 		limit = 5000
 	}
-	rows, err := s.db.Query(`SELECT src_id, rel, dst_id FROM exploration_edges WHERE exploration_id=$1 LIMIT $2`, s.expID, limit)
+	// ORDER BY the primary key: a LIMIT without it returned an arbitrary subset
+	// once the exploration had more edges than the limit.
+	rows, err := s.db.Query(`SELECT src_id, rel, dst_id FROM exploration_edges WHERE exploration_id=$1
+ORDER BY src_id, rel, dst_id LIMIT $2`, s.expID, limit)
 	if err != nil {
 		return nil, err
 	}
