@@ -517,6 +517,8 @@ func (t *ToolSet) graphOverviewData() map[string]any {
 }
 
 func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[string]any {
+	tm := newOverviewTimer(ctx)
+	defer tm.done(t.ts, planning)
 	out := map[string]any{}
 	// goals summary folded in so the planner needn't call list_goals each round.
 	goals, _ := t.ts.PlanningGoalsContext(ctx, 100)
@@ -555,66 +557,41 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 		hsum = append(hsum, hint)
 	}
 	out["hints"] = hsum
-	// lineage from the exploration edges: an intent's parents (what it
-	// derived_from — possibly several facts combined) and its yields (the
-	// facts/findings it produced). factFrom maps a fact → the intent that
-	// produced it. This is the relationship layer the flat lists lacked.
-	edges, _ := t.ts.Edges(5000)
-	parentsOf := map[int64][]int64{}
-	yieldsOf := map[int64][]int64{}
-	factFrom := map[int64]int64{}
-	for _, e := range edges {
-		switch e.Rel {
-		case db.RelDerivedFrom, db.RelSpawns: // upstream: derived_from (fact/finding/intent→intent) or spawns (origin fact→goal, legacy begin→intent)
-			parentsOf[e.To] = append(parentsOf[e.To], e.From)
-		case db.RelYields: // intent --yields--> fact/finding
-			yieldsOf[e.From] = append(yieldsOf[e.From], e.To)
-			factFrom[e.To] = e.From
-		}
-	}
+	tm.mark("goals_hints")
 	// cold-digest §6: members folded into an active digest are shown via cold_digests
 	// (below), not the flat recent_* lists. `covered` maps member id → its digest id.
 	// §6 render-time revival check: a covered member that has become hot again (a new
 	// intent derived from it) must reappear this round — so `hidden` folds a member out
 	// only when it is covered AND still cold.
 	covered, _ := t.ts.CoveredMembers()
-	// Render-time hot set (ancestor of a live intent / fact under a live intent).
-	// §6 revival check: a covered member that revived (now hot) must NOT stay folded
-	// — hidden() only folds a member out when it is covered AND still cold. Computed
-	// every round (cheap for real graph sizes); nil map degrades safely.
-	var hotAtRender map[int64]bool
-	if cg, _, err := loadColdGraph(t.ts); err == nil {
-		hotAtRender = cg.hotSet()
-	}
-	hidden := func(id int64) bool { _, c := covered[id]; return c && !hotAtRender[id] }
-	const openIntentsCap = 30
-	fr, _ := t.ts.Frontier(openIntentsCap) // priority DESC, id ASC — the top N by priority; the real total is in frontier_open
-	out["open_intents"] = compactIntents(fr, parentsOf, yieldsOf)
-	all, _ := t.ts.ListByKind(db.KindIntent, 300)
-	var running, recentDone []*db.Node
-	for _, n := range all {
-		switch n.State {
-		case "running":
-			running = append(running, n)
-		case "done", "blocked", "exhausted":
-			if hidden(n.ID) {
-				continue // in a cold_digest and still cold — shown via cold_digests (§6.2)
-			}
-			recentDone = append(recentDone, n) // newest first (all is id-DESC); folded ones are dropped, output truncated to the latest N
+	// Render-time hot set (ancestor of a live intent / fact under a live intent),
+	// computed from node states only (no payload). It only matters for covered
+	// members, so a graph without digests skips it entirely.
+	hotAtRender := map[int64]bool{}
+	if len(covered) > 0 {
+		if cg, err := loadColdGraph(t.ts); err == nil {
+			hotAtRender = cg.hotSet()
 		}
 	}
-	out["running_intents"] = compactIntents(running, parentsOf, yieldsOf)
+	hidden := func(id int64) bool { _, c := covered[id]; return c && !hotAtRender[id] }
+	tm.mark("cold_graph")
+	const openIntentsCap = 30
+	fr, _ := t.ts.Frontier(openIntentsCap) // priority DESC, id ASC — the top N by priority; the real total is in frontier_open
+	// running and finished intents are filtered by state in SQL, so an old running
+	// intent is no longer hidden behind the newest 300 intents of any state.
+	running, _ := t.ts.ListByKindStates(db.KindIntent, []string{"running"}, overviewRunningIntentsCap)
+	finished, _ := t.ts.ListByKindStates(db.KindIntent, []string{"done", "blocked", "exhausted"}, overviewFinishedIntentsWindow)
+	recentDone := make([]*db.Node, 0, len(finished))
+	for _, n := range finished {
+		if hidden(n.ID) {
+			continue // in a cold_digest and still cold — shown via cold_digests (§6.2)
+		}
+		recentDone = append(recentDone, n) // newest first (id-DESC); output truncated to the latest N below
+	}
 	// Paused work used to disappear from open/running/recent_done altogether,
 	// making the planner unable to cite the human hold and prone to redispatch.
 	// Filter in SQL, so an old paused intent is not hidden by newer terminal work.
 	paused, pausedTotal, pausedErr := t.ts.NodesPage(db.NodeFilter{Kinds: []string{db.KindIntent}, States: []string{"paused"}}, 1, 100)
-	if pausedErr != nil {
-		out["paused_intents_error"] = "Paused work could not be read; do not infer that the queue is empty."
-	} else {
-		out["paused_intents"] = compactIntents(paused, parentsOf, yieldsOf)
-		out["paused_intents_total"] = pausedTotal
-		out["paused_work_instruction"] = "Human-paused work must not be duplicated or silently resumed. If remaining work depends on it, report_planning_wait using its ID. A pause is not completion."
-	}
 	// done_intents_total: the total number of finished intents (done/blocked/exhausted),
 	// named in parallel with recent_done_intents — the latter is just its newest windowed
 	// view. Side by side the two keys are self-describing: "you're seeing N of total", so
@@ -629,25 +606,70 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 	} else {
 		out["frontier_open"] = len(fr)
 	}
+	tm.mark("intents")
 	// findings (confirmed vulns) and facts (worker exploration results) are
 	// now distinct node kinds. recent_facts surfaces fact summaries (esp.
 	// negative results) so the planner sees them in one call; full content
-	// via node_detail(id).
-	vulnNodes, _ := t.ts.ListByKind(db.KindFinding, 1000)
-	factNodes, _ := t.ts.ListByKind(db.KindFact, 1000) // newest first
+	// via node_detail(id). Only the displayed windows are loaded; the totals
+	// are counted in SQL.
+	const findingListCap = 10
+	vulnNodes, _ := t.ts.ListByKind(db.KindFinding, findingListCap) // newest first
 	// findings_total is what goal judgment reads. A false_positive, duplicate,
 	// or ignored triage label is not an open finding, so it does not count.
 	// finding_list still shows those rows, with status, so the planner can see them.
-	out["findings_total"] = countActionableFindings(vulnNodes)
-	out["facts"] = len(factNodes) // number of exploration facts/conclusions (including negative conclusions)
+	if n, err := t.ts.CountActionableFindings(); err == nil {
+		out["findings_total"] = n
+	} else {
+		out["findings_total"] = countActionableFindings(vulnNodes)
+	}
+	// number of exploration facts/conclusions (including negative conclusions)
+	if n, err := t.ts.CountByKind(db.KindFact); err == nil {
+		out["facts"] = n
+	} else {
+		out["facts"] = 0
+	}
 	// Stagnation surfacing (#99): repeated finished directions with no findings
 	// since their first attempt. Self-describing payload — the instruction ships
 	// with the data so no prompt-template change is needed on deployed installs.
+	// detectStagnation only asks "is there a finding newer than X", which the
+	// newest finding (vulnNodes[0]) answers exactly.
 	if stale := detectStagnation(recentDone, vulnNodes); len(stale) > 0 {
 		out["stagnation_warning"] = map[string]any{
 			"directions":  stale,
 			"instruction": "these directions were dispatched repeatedly with zero findings produced since their first attempt — do NOT re-dispatch the same approach again; open a materially different direction, or judge the goal on the existing evidence instead of grinding",
 		}
+	}
+	const recentFactsCap = 20
+	factNodes := recentVisibleFacts(t.ts, covered, hotAtRender, recentFactsCap)
+	// recent_done_intents: the latest window (≤N) of non-folded finished intents
+	// (recentDone is already id-DESC). For older ones see the done_intents_total count
+	// + node_detail(id).
+	const recentDoneCap = 12
+	if len(recentDone) > recentDoneCap {
+		recentDone = recentDone[:recentDoneCap]
+	}
+	tm.mark("findings_facts")
+	// lineage from the exploration edges: an intent's parents (what it
+	// derived_from — possibly several facts combined) and its yields (the
+	// facts/findings it produced). factFrom maps a fact → the intent that
+	// produced it. Only the edges touching a displayed node are read, so the
+	// lineage of every displayed item is complete whatever the graph size.
+	shownIDs := make([]int64, 0, len(fr)+len(running)+len(paused)+len(recentDone)+len(vulnNodes)+len(factNodes))
+	for _, list := range [][]*db.Node{fr, running, paused, recentDone, vulnNodes, factNodes} {
+		for _, n := range list {
+			shownIDs = append(shownIDs, n.ID)
+		}
+	}
+	parentsOf, yieldsOf, factFrom := overviewLineage(t.ts, shownIDs)
+	tm.mark("edges")
+	out["open_intents"] = compactIntents(fr, parentsOf, yieldsOf)
+	out["running_intents"] = compactIntents(running, parentsOf, yieldsOf)
+	if pausedErr != nil {
+		out["paused_intents_error"] = "Paused work could not be read; do not infer that the queue is empty."
+	} else {
+		out["paused_intents"] = compactIntents(paused, parentsOf, yieldsOf)
+		out["paused_intents_total"] = pausedTotal
+		out["paused_work_instruction"] = "Human-paused work must not be duplicated or silently resumed. If remaining work depends on it, report_planning_wait using its ID. A pause is not completion."
 	}
 	// findings are the task's highest-value output → the overview carries the latest
 	// window (≤10 entries; vulnNodes is id-DESC, i.e. newest first) so the planner sees
@@ -657,7 +679,6 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 	// node, and from_intent is the intent that produced this finding.
 	// evidence/assets/vulnclass/severity/state etc. remain available via
 	// list_findings / node_detail(id).
-	const findingListCap = 10
 	findingList := make([]map[string]any, 0, findingListCap)
 	for _, n := range vulnNodes {
 		if len(findingList) >= findingListCap {
@@ -675,26 +696,14 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 		findingList = append(findingList, m)
 	}
 	out["finding_list"] = findingList
-	// recent_facts: the latest window (≤N) of non-folded facts (factNodes is id-DESC,
-	// i.e. newest first). Ones folded into a digest and still cold (hidden) go through
-	// cold_digests and aren't repeated here. Each entry {id, summary, origin?, source?,
-	// from_intent?, confidence?}; details like evidence via node_detail(id). Older ones
-	// via list_facts.
-	const recentFactsCap = 20
+	// recent_facts: the latest window (≤N) of non-folded facts, newest first.
+	// Ones folded into a digest and still cold (hidden) go through cold_digests
+	// and aren't repeated here; hypothesis/capability ledger rows have their own
+	// sections. Each entry {id, summary, origin?, source?, from_intent?,
+	// confidence?}; details like evidence via node_detail(id). Older ones via
+	// list_facts.
 	recentFacts := make([]map[string]any, 0, recentFactsCap)
 	for _, n := range factNodes {
-		if len(recentFacts) >= recentFactsCap {
-			break
-		}
-		if _, isHyp := isHypothesisNode(n); isHyp {
-			continue
-		}
-		if _, isCap := isCapabilityNode(n); isCap {
-			continue
-		}
-		if hidden(n.ID) {
-			continue // folded into a digest and still cold — see cold_digests
-		}
 		m := compactFact(n) // summary capped at factSummaryMax (#124, F3)
 		if from := factFrom[n.ID]; from > 0 {
 			m["from_intent"] = from // which intent produced this fact
@@ -711,13 +720,6 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 		recentFacts = append(recentFacts, m)
 	}
 	out["recent_facts"] = recentFacts
-	// recent_done_intents: the latest window (≤N) of non-folded finished intents
-	// (recentDone is already id-DESC). For older ones see the done_intents_total count
-	// + node_detail(id).
-	const recentDoneCap = 12
-	if len(recentDone) > recentDoneCap {
-		recentDone = recentDone[:recentDoneCap]
-	}
 	out["recent_done_intents"] = compactIntents(recentDone, parentsOf, yieldsOf)
 	// cold-digest §6.1: the folded cold region's digest bodies, newest-member first,
 	// capped at N; truncated older digests are given as bare ids (still expandable via
@@ -729,6 +731,7 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 			out["cold_digests_more"] = more // ids of truncated older digests; expand with expand_digest(id)
 		}
 	}
+	tm.mark("cold_digests")
 	// the original task (root) so the planner always has it, not just the
 	// decomposed goals.
 	if description, goal, err := t.ts.Root(); err == nil {
@@ -743,6 +746,7 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 			out["task"] = task
 		}
 	}
+	tm.mark("root")
 	// Direct source tasks are a live, read-only blackboard view. Keep their
 	// summaries in a separate field so their intents never enter this task's
 	// frontier or get mistaken for locally claimable work.
@@ -768,7 +772,9 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 			out["closed_hypotheses"] = closedHyp
 		}
 	}
+	tm.mark("ledgers")
 	out["related_tasks"] = t.relatedTaskOverviews()
+	tm.mark("related_tasks")
 	// coverage: a rough reference for asset test coverage — among the assets inside
 	// the scope (task_scope), the share touched by facts + by_type (total/tested per
 	// type). To see the concrete untested assets, the agent calls list_untested_assets
@@ -794,6 +800,7 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 					}
 				}
 			}
+			tm.mark("coverage")
 			if hosts, err := t.as.HostsByTaskWithSources(t.taskID); err == nil {
 				// Only the host count is given; the host list is no longer flattened into
 				// graph_overview (in large-scope tasks that's a lot of repeated strings every
@@ -801,6 +808,7 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 				// list_assets on demand.
 				m["host_count"] = len(hosts)
 			}
+			tm.mark("hosts")
 			if len(m) > 0 {
 				out["coverage"] = m
 			}
@@ -954,20 +962,6 @@ func (t *ToolSet) relatedTaskOverviews() []map[string]any {
 		}
 		stats, statsErr := ts.Stats()
 
-		edges, _ := ts.Edges(5000)
-		parentsOf := map[int64][]int64{}
-		yieldsOf := map[int64][]int64{}
-		factFrom := map[int64]int64{}
-		for _, edge := range edges {
-			switch edge.Rel {
-			case db.RelDerivedFrom, db.RelSpawns:
-				parentsOf[edge.To] = append(parentsOf[edge.To], edge.From)
-			case db.RelYields:
-				yieldsOf[edge.From] = append(yieldsOf[edge.From], edge.To)
-				factFrom[edge.To] = edge.From
-			}
-		}
-
 		goals, _ := ts.ListByKind(db.KindGoal, relatedOverviewMaxGoalsPerSource)
 		goalSummary := make([]map[string]any, 0, len(goals))
 		for _, goal := range goals {
@@ -992,10 +986,36 @@ func (t *ToolSet) relatedTaskOverviews() []map[string]any {
 
 		facts, _ := ts.ListByKind(db.KindFact, relatedOverviewMaxFactsPerSource)
 		findings, _ := ts.ListByKind(db.KindFinding, relatedOverviewMaxFindingsPerTask)
-		intentNodes, _ := ts.ListByKind(db.KindIntent, 300)
-		terminalIntent := make(map[int64]bool, len(intentNodes))
-		for _, intent := range intentNodes {
-			terminalIntent[intent.ID] = inheritedIntentSummaryState(intent.State)
+		recentDoneRaw := recentTerminalIntents(ts, relatedOverviewMaxIntentsPerTask)
+		recentDone := recentDoneRaw[:0] // in-place filter: drop this source's folded intents (§2)
+		for _, intent := range recentDoneRaw {
+			if hidden(intent.ID) {
+				continue
+			}
+			recentDone = append(recentDone, intent)
+		}
+		// Lineage of the displayed facts and intents only: the edges touching
+		// them, then the state of each fact's producing intent (from_intent is
+		// shown only when that intent is settled).
+		lineageIDs := make([]int64, 0, len(facts)+len(recentDone))
+		for _, n := range facts {
+			lineageIDs = append(lineageIDs, n.ID)
+		}
+		for _, n := range recentDone {
+			lineageIDs = append(lineageIDs, n.ID)
+		}
+		parentsOf, yieldsOf, factFrom := overviewLineage(ts, lineageIDs)
+		var fromIDs []int64
+		for _, fact := range facts {
+			if from := factFrom[fact.ID]; from > 0 {
+				fromIDs = append(fromIDs, from)
+			}
+		}
+		terminalIntent := map[int64]bool{}
+		if fromNodes, err := ts.NodesByIDs(fromIDs); err == nil {
+			for _, n := range fromNodes {
+				terminalIntent[n.ID] = n.Kind == db.KindIntent && inheritedIntentSummaryState(n.State)
+			}
 		}
 		item["facts"] = len(facts)
 		item["findings"] = len(findings)
@@ -1034,14 +1054,6 @@ func (t *ToolSet) relatedTaskOverviews() []map[string]any {
 		}
 		item["recent_facts"] = recentFacts
 
-		recentDoneRaw := recentTerminalIntents(ts, relatedOverviewMaxIntentsPerTask)
-		recentDone := recentDoneRaw[:0] // in-place filter: drop this source's folded intents (§2)
-		for _, intent := range recentDoneRaw {
-			if hidden(intent.ID) {
-				continue
-			}
-			recentDone = append(recentDone, intent)
-		}
 		for _, intent := range recentDone {
 			intent.Inherited = true
 			intent.SourceTaskID = source.Task.TaskID
