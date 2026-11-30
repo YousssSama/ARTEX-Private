@@ -66,6 +66,11 @@ func FindingsMarkdown(fs []*db.DBFinding, generatedAt time.Time) string {
 		return b.String()
 	}
 
+	// Exploitation chains: isolated findings that combine into a higher-impact
+	// result. Rendered before the per-finding details so the reader sees the
+	// composed critical before the primitives it is built from.
+	b.WriteString(ChainsMarkdown(DetectChains(items)))
+
 	b.WriteString("## Vulnerability Details\n\n")
 	for i, f := range items {
 		fmt.Fprintf(&b, "### %d. [%s] %s\n\n", i+1, strings.ToUpper(nz(f.Severity, "info")), findingTitle(f))

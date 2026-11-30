@@ -39,7 +39,7 @@ numbered migrations from `db/migrations/*.sql`, recording name + SHA-256 in
 | `llmpool` / `llmrec` | Provider pool / recorder | Rotation, health, usage + raw wire capture |
 | `mcphttp` | MCP client | HTTP/SSE transport for configured MCP servers |
 | `notify` | Outbound notifications | Email, webhook, Telegram, Feishu, DingTalk with masking and SSRF guards |
-| `report` | Deliverables | Markdown, CSV and JSON rendering of findings |
+| `report` | Deliverables | Markdown, CSV and JSON rendering of findings; novelty (`novelty.go`) and exploitation-chain (`chains.go`) scoring |
 | `sidequestion` | Operator Q&A | Asks a human mid-run and suspends intent until answered |
 | `skills/` | Skill definitions | One `SKILL.md` per subdirectory, loaded from `SkillDir()` |
 
@@ -108,5 +108,6 @@ binary via `server/webui_embed.go` when built with `-tags embedui`.
 
 - `docs/OPS.md` for startup, configuration precedence, backup and key rotation.
 - `docs/vulnerability-traffic-evidence.md` for how a finding keeps its receipts.
+- `docs/chaining.md` for how isolated findings are composed into scored exploitation chains.
 - `docs/traffic-rewrite-rules.md` for the rewrite engine.
 - `scripts/verify.sh` to reproduce the CI checks locally.
