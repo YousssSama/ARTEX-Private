@@ -794,12 +794,12 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 					}
 				}
 			}
-			if hosts, err := t.as.HostsByTaskWithSources(t.taskID); err == nil {
+			if hostCount, err := t.as.HostCountByTaskWithSources(t.taskID); err == nil {
 				// Only the host count is given; the host list is no longer flattened into
 				// graph_overview (in large-scope tasks that's a lot of repeated strings every
 				// round, of limited value to planning decisions); query concrete hosts via
 				// list_assets on demand.
-				m["host_count"] = len(hosts)
+				m["host_count"] = hostCount
 			}
 			if len(m) > 0 {
 				out["coverage"] = m

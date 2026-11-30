@@ -21,30 +21,86 @@ context_tasks AS (
   WHERE relation.task_id=$1
 )`
 
-const contextCoverageCTE = directTaskContextCTE + `,
+// scopeAssetsCTE builds the shared "scope_rows" and "scope_assets" CTEs; the
+// latter holds the ids of every asset a task_scope row matches. It is the single
+// definition of the task_scope→assets membership rules (company, root_domain,
+// subdomain, ip/cidr, icp/app_icp).
+//
+// It used to be written as one JOIN on a big OR of per-kind predicates, which
+// PostgreSQL could only run as a scan of the whole shared assets table. Each
+// kind is now its own UNION branch of the form
+//
+//	SELECT a.id FROM assets a WHERE <asset expr> <op> ANY(ARRAY(<scope values of that kind>))
+//
+// scope_rows (the task's scope rows that pass scopeWhere, filtered once) feeds
+// every branch through an uncorrelated sub-select (one InitPlan per branch), and
+// the asset side is an indexed column or expression: idx_av2_company,
+// idx_av2_root_domain, idx_av2_domain, idx_av2_try_inet_ip /
+// idx_av2_try_inet_domain (GiST on try_inet(...)) and idx_av2_icp_norm /
+// idx_av2_app_icp_norm. Each branch is therefore one index scan whatever the
+// number of scope rows. The array form is deliberate: a per-scope-row join
+// gets row estimates from default operator selectivities (0.5% of assets per
+// ip/cidr probe), which inflates the plan cost past the JIT thresholds and
+// costs far more in JIT compilation than in execution.
+//
+// "x op ANY(values)" is "EXISTS a scope row v with x op v": NULL values never
+// match, exactly as in the join. ts.net >>= try_inet(a.ip) is written
+// try_inet(a.ip) <<= net (its commutator) with net cast to inet, the type the
+// operator already compared it as. UNION de-duplicates the ids, so the set is
+// exactly the set the OR join produced.
+//
+// scopeFrom is the FROM clause that yields the candidate scope rows aliased ts
+// (it may join context_tasks), scopeWhere an extra predicate on them ("TRUE" for
+// none). ipLiteralDomains adds the "IP-literal domain inside an ip/cidr net"
+// branch used by scopeTargetCTE.
+func scopeAssetsCTE(scopeFrom, scopeWhere string, ipLiteralDomains bool) string {
+	branch := func(assetExpr, op, scopeValue, kind string) string {
+		return `
+  SELECT a.id FROM assets a
+  WHERE ` + assetExpr + ` ` + op + ` ANY(ARRAY(SELECT ` + scopeValue + ` FROM scope_rows WHERE ` + kind + `))`
+	}
+	const ipKinds = `kind IN ('ip','cidr')`
+	branches := []string{
+		branch(`a.company_id`, `=`, `company_id`, `kind='company'`),
+		branch(`a.root_domain`, `=`, `domain`, `kind='root_domain'`),
+		branch(`a.domain`, `=`, `domain`, `kind='subdomain'`),
+		branch(`try_inet(a.ip)`, `<<=`, `net::inet`, ipKinds),
+	}
+	if ipLiteralDomains {
+		branches = append(branches, branch(`try_inet(a.domain)`, `<<=`, `net::inet`, ipKinds))
+	}
+	branches = append(branches,
+		branch(`lower(regexp_replace(COALESCE(a.icp,''), '[[:space:]]+', '', 'g'))`, `=`, `value`, `kind='icp'`),
+		branch(`lower(regexp_replace(COALESCE(a.app_icp,''), '[[:space:]]+', '', 'g'))`, `=`, `value`, `kind='icp'`),
+	)
+	return `
+scope_rows AS (
+  SELECT ts.kind, ts.company_id, ts.domain, ts.net, ts.value
+  FROM ` + scopeFrom + `
+  WHERE ` + scopeWhere + `
+),
+scope_assets AS (` + strings.Join(branches, `
+  UNION`) + `
+)`
+}
+
+// contextScopeFrom is the scope rows of the current task and its direct sources.
+const contextScopeFrom = `task_scope ts JOIN context_tasks ctx ON ctx.task_id=ts.task_id`
+
+var contextCoverageCTE = directTaskContextCTE + `,` +
+	scopeAssetsCTE(contextScopeFrom, declaredScopeFilter, false) + `,
 target AS (
-  SELECT DISTINCT a.id, a.type,
+  SELECT a.id, a.type,
          COALESCE(a.url, a.domain, a.ip, a.app_name, a.root_domain, '') AS label
   FROM assets a
-  JOIN task_scope ts ON (
-       (ts.kind='company'     AND a.company_id = ts.company_id)
-    OR (ts.kind='root_domain' AND a.root_domain = ts.domain)
-    OR (ts.kind='subdomain'   AND a.domain = ts.domain)
-    OR (ts.kind IN ('ip','cidr') AND ts.net >>= try_inet(a.ip))
-    OR (ts.kind='icp' AND (
-         lower(regexp_replace(COALESCE(a.icp,''), '[[:space:]]+', '', 'g')) = ts.value
-         OR lower(regexp_replace(COALESCE(a.app_icp,''), '[[:space:]]+', '', 'g')) = ts.value
-       ))
-  )
-  JOIN context_tasks ctx ON ctx.task_id=ts.task_id
-  WHERE ` + declaredScopeFilter + `
-	UNION
-	SELECT a.id, a.type,
-	       COALESCE(a.url, a.domain, a.ip, a.app_name, a.root_domain, '') AS label
-	FROM assets a
-	JOIN exploration_anchors ea ON ea.asset_id=a.id
-	JOIN exploration_nodes en ON en.id=ea.node_id AND en.kind='fact'
-	JOIN context_tasks ctx ON ctx.exploration_id=en.exploration_id
+  WHERE a.id IN (SELECT id FROM scope_assets)
+  UNION
+  SELECT a.id, a.type,
+         COALESCE(a.url, a.domain, a.ip, a.app_name, a.root_domain, '') AS label
+  FROM assets a
+  JOIN exploration_anchors ea ON ea.asset_id=a.id
+  JOIN exploration_nodes en ON en.id=ea.node_id AND en.kind='fact'
+  JOIN context_tasks ctx ON ctx.exploration_id=en.exploration_id
 ),
 tested AS (
   SELECT DISTINCT ea.asset_id
@@ -62,7 +118,7 @@ tested AS (
 // declared scope", independent of what has already been touched. Used by the
 // agent's list_assets so a query returns the task's relevant assets, not the
 // whole shared store.
-const scopeTargetCTE = `
+var scopeTargetCTE = `
 context_tasks AS (
   SELECT t.id AS task_id
   FROM tasks t
@@ -72,21 +128,9 @@ context_tasks AS (
   FROM task_relations relation
   JOIN tasks source ON source.id=relation.source_task_id AND source.deleted_at IS NULL
   WHERE relation.task_id=$1
-),
+),` + scopeAssetsCTE(contextScopeFrom, `TRUE`, true) + `,
 target AS (
-  SELECT DISTINCT a.id
-  FROM assets a
-  JOIN task_scope ts ON (
-       (ts.kind='company'     AND a.company_id = ts.company_id)
-    OR (ts.kind='root_domain' AND a.root_domain = ts.domain)
-    OR (ts.kind='subdomain'   AND a.domain = ts.domain)
-    OR (ts.kind IN ('ip','cidr') AND (ts.net >>= try_inet(a.ip) OR ts.net >>= try_inet(a.domain)))
-    OR (ts.kind='icp' AND (
-         lower(regexp_replace(COALESCE(a.icp,''), '[[:space:]]+', '', 'g')) = ts.value
-         OR lower(regexp_replace(COALESCE(a.app_icp,''), '[[:space:]]+', '', 'g')) = ts.value
-       ))
-  )
-  JOIN context_tasks ctx ON ctx.task_id=ts.task_id
+  SELECT id FROM scope_assets
 )`
 
 // ListTaskScopeWithSources returns the current task's scope followed by the
@@ -196,39 +240,38 @@ ORDER BY target.id LIMIT $`+limitPosition+` OFFSET $`+offsetPosition, pageArgs..
 	return out, total, rows.Err()
 }
 
-// HostsByTaskWithSources resolves exact HTTP host candidates from assets that
-// are attached to, anchored by, or in scope for the current task or a direct
-// source. Traffic remains global and is not copied. This read helper must not be
-// used for destructive task cleanup; HostsByTask intentionally retains that
-// narrower, task-owned behavior.
-func (s *AssetStore) HostsByTaskWithSources(taskID int64) ([]string, error) {
-	rows, err := s.db.Query(`WITH `+directTaskContextCTE+`,
+// hostCandidatesQuery lists the distinct raw host candidates of the assets that
+// are attached to (assets.task_ids), anchored by (any node kind), or in scope for
+// the current task or a direct source. is_url marks a url column value, whose
+// host is extracted in Go (url.Parse(...).Hostname()); domain and ip values are
+// hosts as-is. NULL and empty values are dropped here because they normalize to nothing.
+// De-duplicating the raw strings in SQL is exact: normalization is a pure
+// function of the raw value. $1 is the task id.
+var hostCandidatesQuery = `WITH ` + directTaskContextCTE + `,` +
+	scopeAssetsCTE(contextScopeFrom, `TRUE`, false) + `,
 context_assets AS (
-  SELECT DISTINCT a.id
+  SELECT a.id
   FROM assets a
-  WHERE EXISTS (SELECT 1 FROM context_tasks ctx WHERE ctx.task_id=ANY(a.task_ids))
+  WHERE a.task_ids && ARRAY(SELECT task_id FROM context_tasks)
   UNION
   SELECT ea.asset_id
   FROM exploration_anchors ea
   JOIN exploration_nodes en ON en.id=ea.node_id
   JOIN context_tasks ctx ON ctx.exploration_id=en.exploration_id
   UNION
-  SELECT DISTINCT a.id
-  FROM assets a
-  JOIN task_scope ts ON (
-       (ts.kind='company'     AND a.company_id=ts.company_id)
-    OR (ts.kind='root_domain' AND a.root_domain=ts.domain)
-    OR (ts.kind='subdomain'   AND a.domain=ts.domain)
-    OR (ts.kind IN ('ip','cidr') AND ts.net >>= try_inet(a.ip))
-    OR (ts.kind='icp' AND (
-         lower(regexp_replace(COALESCE(a.icp,''), '[[:space:]]+', '', 'g')) = ts.value
-         OR lower(regexp_replace(COALESCE(a.app_icp,''), '[[:space:]]+', '', 'g')) = ts.value
-       ))
-  )
-  JOIN context_tasks ctx ON ctx.task_id=ts.task_id
+  SELECT id FROM scope_assets
 )
-SELECT COALESCE(a.domain,''), COALESCE(a.ip,''), COALESCE(a.url,'')
-FROM assets a JOIN context_assets ctx ON ctx.id=a.id`, taskID)
+SELECT DISTINCT v.is_url, v.val
+FROM assets a
+JOIN context_assets ctx ON ctx.id=a.id
+CROSS JOIN LATERAL (VALUES (false, a.domain), (false, a.ip), (true, a.url)) AS v(is_url, val)
+WHERE v.val IS NOT NULL AND v.val <> ''`
+
+// taskHostSet resolves the normalized host set behind HostsByTaskWithSources
+// and HostCountByTaskWithSources: trimmed, lower-cased domain and ip values plus
+// the hostname of every parseable url.
+func (s *AssetStore) taskHostSet(taskID int64) (map[string]struct{}, error) {
+	rows, err := s.db.Query(hostCandidatesQuery, taskID)
 	if err != nil {
 		return nil, err
 	}
@@ -241,17 +284,31 @@ FROM assets a JOIN context_assets ctx ON ctx.id=a.id`, taskID)
 		}
 	}
 	for rows.Next() {
-		var domain, ip, rawURL string
-		if err := rows.Scan(&domain, &ip, &rawURL); err != nil {
+		var isURL bool
+		var value string
+		if err := rows.Scan(&isURL, &value); err != nil {
 			return nil, err
 		}
-		add(domain)
-		add(ip)
-		if parsed, err := url.Parse(rawURL); err == nil {
+		if !isURL {
+			add(value)
+		} else if parsed, err := url.Parse(value); err == nil {
 			add(parsed.Hostname())
 		}
 	}
 	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return hosts, nil
+}
+
+// HostsByTaskWithSources resolves exact HTTP host candidates from assets that
+// are attached to, anchored by, or in scope for the current task or a direct
+// source. Traffic remains global and is not copied. This read helper must not be
+// used for destructive task cleanup; HostsByTask intentionally retains that
+// narrower, task-owned behavior.
+func (s *AssetStore) HostsByTaskWithSources(taskID int64) ([]string, error) {
+	hosts, err := s.taskHostSet(taskID)
+	if err != nil {
 		return nil, err
 	}
 	out := make([]string, 0, len(hosts))
@@ -260,4 +317,14 @@ FROM assets a JOIN context_assets ctx ON ctx.id=a.id`, taskID)
 	}
 	sort.Strings(out)
 	return out, nil
+}
+
+// HostCountByTaskWithSources is len(HostsByTaskWithSources(taskID)) without
+// building and sorting the list, for callers that only report the count.
+func (s *AssetStore) HostCountByTaskWithSources(taskID int64) (int, error) {
+	hosts, err := s.taskHostSet(taskID)
+	if err != nil {
+		return 0, err
+	}
+	return len(hosts), nil
 }
