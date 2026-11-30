@@ -154,9 +154,13 @@ type ToolSet struct {
 	cs                  *db.CompanyStore // company store (optional)
 	ts                  *db.ExplorationStore
 	statefulGuard       *intercept.StatefulTargetGuard
-	strictGateConstant  *bool
-	worker              string
-	taskID              int64 // PG tasks.id; 0 when unknown (tests / orchestrator cross-task reads)
+	// authzReplayer backs diff_authz_response: it replays a request under an
+	// identity's auth header and returns the captured exchange id. nil = the tool
+	// reports it is not enabled (no recording proxy, or tests).
+	authzReplayer      AuthzReplayer
+	strictGateConstant *bool
+	worker             string
+	taskID             int64 // PG tasks.id; 0 when unknown (tests / orchestrator cross-task reads)
 	// coverageDisabled mirrors tasks.coverage_enabled=false. Stored inverted so the
 	// zero value (all existing ToolSet constructions) means ENABLED — matching the
 	// DB default (true). When true: graphOverviewData drops the coverage block, the

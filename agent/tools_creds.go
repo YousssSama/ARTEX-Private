@@ -18,19 +18,22 @@ func (t *ToolSet) saveTaskCredential() actool.CoreTool {
 	return writeTool(
 		"save_task_credential",
 		"Record (or update) a test account for this task's target. ALWAYS call this immediately after registering an account on the target, with the exact username and password you chose, so the account is not lost. Also use it to update a known account whose password changed. Same (domain, username) is overwritten in place, not duplicated.\n"+
-			"Returns: {id, domain, username, source}.",
+			"auth_header is optional: record the account's live session there (a full request header line, e.g. 'Cookie: session=…' or 'Authorization: Bearer …') so diff_authz_response can replay requests as this identity. Omit it to keep a session recorded earlier.\n"+
+			"Returns: {id, domain, username, source, auth_header_set}.",
 		obj(map[string]any{
-			"domain":   str("domain or host the account belongs to (e.g. target.example.com)"),
-			"username": str("login name / email used"),
-			"password": str("the exact password that was set — required"),
-			"note":     str("optional context, e.g. which registration flow created it"),
+			"domain":      str("domain or host the account belongs to (e.g. target.example.com)"),
+			"username":    str("login name / email used"),
+			"password":    str("the exact password that was set — required"),
+			"auth_header": str("optional: this account's auth material as a full header line (e.g. 'Cookie: session=…' or 'Authorization: Bearer …'), for diff_authz_response replay"),
+			"note":        str("optional context, e.g. which registration flow created it"),
 		}, "domain", "username", "password"),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
-				Domain   string `json:"domain"`
-				Username string `json:"username"`
-				Password string `json:"password"`
-				Note     string `json:"note"`
+				Domain     string `json:"domain"`
+				Username   string `json:"username"`
+				Password   string `json:"password"`
+				AuthHeader string `json:"auth_header"`
+				Note       string `json:"note"`
 			}
 			if err := json.Unmarshal(in, &a); err != nil {
 				return actool.Errorf("invalid input: " + err.Error()), nil
@@ -49,13 +52,14 @@ func (t *ToolSet) saveTaskCredential() actool.CoreTool {
 			}
 			c, err := t.ts.UpsertTaskCredential(taskID, db.TaskCredentialInput{
 				Domain: a.Domain, Username: a.Username, Password: a.Password,
-				Source: "agent", Note: a.Note,
+				AuthHeader: a.AuthHeader, Source: "agent", Note: a.Note,
 			})
 			if err != nil {
 				return actool.Errorf("save_task_credential failed: " + err.Error()), nil
 			}
 			return jsonResult(map[string]any{
 				"id": c.ID, "domain": c.Domain, "username": c.Username, "source": c.Source,
+				"auth_header_set": c.AuthHeader != "",
 			})
 		})
 }

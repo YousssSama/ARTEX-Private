@@ -1817,10 +1817,11 @@ type createTaskReq struct {
 }
 
 type taskCredentialReq struct {
-	Domain   string `json:"domain"`
-	Username string `json:"username"`
-	Password string `json:"password"`
-	Note     string `json:"note"`
+	Domain     string `json:"domain"`
+	Username   string `json:"username"`
+	Password   string `json:"password"`
+	AuthHeader string `json:"auth_header"`
+	Note       string `json:"note"`
 }
 
 func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {

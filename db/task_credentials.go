@@ -14,26 +14,32 @@ import (
 // agent tools read them decrypted. Anything injected into agent context transits to the LLM
 // provider, so only dedicated test accounts belong here.
 type TaskCredential struct {
-	ID        int64     `json:"id"`
-	TaskID    int64     `json:"task_id"`
-	Domain    string    `json:"domain"`
-	Username  string    `json:"username"`
-	Password  string    `json:"password"`
-	Source    string    `json:"source"` // "user" | "agent"
-	Note      string    `json:"note,omitempty"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	ID       int64  `json:"id"`
+	TaskID   int64  `json:"task_id"`
+	Domain   string `json:"domain"`
+	Username string `json:"username"`
+	Password string `json:"password"`
+	// AuthHeader is the request auth material to replay as this identity: a full
+	// header line (e.g. "Cookie: session=…" or "Authorization: Bearer …"), sealed
+	// at rest like Password. Empty = no stored session; diff_authz_response cannot
+	// replay the identity until one is recorded. The HTTP API masks it.
+	AuthHeader string    `json:"auth_header,omitempty"`
+	Source     string    `json:"source"` // "user" | "agent"
+	Note       string    `json:"note,omitempty"`
+	CreatedAt  time.Time `json:"created_at"`
+	UpdatedAt  time.Time `json:"updated_at"`
 }
 
 // TaskCredentialInput validates and normalizes one upsert. Empty username or
 // domain is rejected; an empty password is allowed only for source=user (the
 // "agent generates and records it later" mode from #3).
 type TaskCredentialInput struct {
-	Domain   string
-	Username string
-	Password string
-	Source   string
-	Note     string
+	Domain     string
+	Username   string
+	Password   string
+	AuthHeader string
+	Source     string
+	Note       string
 }
 
 var ErrTaskCredentialInvalid = errors.New("credential domain and username are required")
@@ -42,6 +48,7 @@ func (in TaskCredentialInput) normalize() (TaskCredentialInput, error) {
 	in.Domain = strings.TrimSpace(in.Domain)
 	in.Username = strings.TrimSpace(in.Username)
 	in.Password = strings.TrimSpace(in.Password)
+	in.AuthHeader = strings.TrimSpace(in.AuthHeader)
 	in.Note = strings.TrimSpace(in.Note)
 	if in.Source != "agent" {
 		in.Source = "user"
@@ -67,19 +74,36 @@ func (d *DB) UpsertTaskCredential(taskID int64, in TaskCredentialInput) (TaskCre
 	if err != nil {
 		return TaskCredential{}, err
 	}
+	auth, err := sealSecret(colCredAuth, in.AuthHeader)
+	if err != nil {
+		return TaskCredential{}, err
+	}
 	var c TaskCredential
 	err = d.QueryRow(`
-		INSERT INTO task_credentials (task_id, domain, username, password, source, note)
-		VALUES ($1, $2, $3, $4, $5, $6)
+		INSERT INTO task_credentials (task_id, domain, username, password, auth_header, source, note)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)
 		ON CONFLICT (task_id, domain, username) DO UPDATE
 		SET password = EXCLUDED.password,
+		    -- an empty auth_header on re-save preserves a session recorded earlier
+		    -- (like note), so re-registering a password does not drop the identity.
+		    auth_header = CASE WHEN EXCLUDED.auth_header = '' THEN task_credentials.auth_header ELSE EXCLUDED.auth_header END,
 		    source   = EXCLUDED.source,
 		    note     = CASE WHEN EXCLUDED.note = '' THEN task_credentials.note ELSE EXCLUDED.note END,
 		    updated_at = now()
-		RETURNING id, task_id, domain, username, password, source, note, created_at, updated_at`,
-		taskID, in.Domain, in.Username, pass, in.Source, in.Note).
-		Scan(&c.ID, &c.TaskID, &c.Domain, &c.Username, &c.Password, &c.Source, &c.Note, &c.CreatedAt, &c.UpdatedAt)
-	c.Password = in.Password
+		RETURNING id, task_id, domain, username, password, auth_header, source, note, created_at, updated_at`,
+		taskID, in.Domain, in.Username, pass, auth, in.Source, in.Note).
+		Scan(&c.ID, &c.TaskID, &c.Domain, &c.Username, &c.Password, &c.AuthHeader, &c.Source, &c.Note, &c.CreatedAt, &c.UpdatedAt)
+	if err != nil {
+		return c, err
+	}
+	// RETURNING hands back the stored (sealed, or preserved) values; decrypt so the
+	// caller sees plaintext, matching TaskCredentials().
+	if c.Password, err = openSecret(colCredPass, c.Password); err != nil {
+		return c, err
+	}
+	if c.AuthHeader, err = openSecret(colCredAuth, c.AuthHeader); err != nil {
+		return c, err
+	}
 	return c, err
 }
 
@@ -87,7 +111,7 @@ func (d *DB) UpsertTaskCredential(taskID int64, in TaskCredentialInput) (TaskCre
 // ones keep their position ahead of agent-discovered ones).
 func (d *DB) TaskCredentials(taskID int64) ([]TaskCredential, error) {
 	rows, err := d.Query(`
-		SELECT id, task_id, domain, username, password, source, note, created_at, updated_at
+		SELECT id, task_id, domain, username, password, auth_header, source, note, created_at, updated_at
 		FROM task_credentials WHERE task_id = $1 ORDER BY id`, taskID)
 	if err != nil {
 		return nil, err
@@ -96,10 +120,13 @@ func (d *DB) TaskCredentials(taskID int64) ([]TaskCredential, error) {
 	var out []TaskCredential
 	for rows.Next() {
 		var c TaskCredential
-		if err := rows.Scan(&c.ID, &c.TaskID, &c.Domain, &c.Username, &c.Password, &c.Source, &c.Note, &c.CreatedAt, &c.UpdatedAt); err != nil {
+		if err := rows.Scan(&c.ID, &c.TaskID, &c.Domain, &c.Username, &c.Password, &c.AuthHeader, &c.Source, &c.Note, &c.CreatedAt, &c.UpdatedAt); err != nil {
 			return nil, err
 		}
 		if c.Password, err = openSecret(colCredPass, c.Password); err != nil {
+			return nil, err
+		}
+		if c.AuthHeader, err = openSecret(colCredAuth, c.AuthHeader); err != nil {
 			return nil, err
 		}
 		out = append(out, c)
