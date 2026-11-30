@@ -190,7 +190,11 @@ func TestFactProvenanceSurfaced(t *testing.T) {
 
 	want("digest member", planner.digestMemberEntry(s, id))
 
-	g, nodeByID, err := loadColdGraph(s)
+	g, err := loadColdGraph(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nodeByID, err := loadBlockNodes(s, block{Members: []int64{id}})
 	if err != nil {
 		t.Fatal(err)
 	}

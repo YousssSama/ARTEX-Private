@@ -112,7 +112,7 @@ func (c *Compactor) maintain(ts *db.ExplorationStore) (round int64, uncompressed
 	if err != nil {
 		return
 	}
-	g, _, err := loadColdGraph(ts)
+	g, err := loadColdGraph(ts)
 	if err != nil {
 		return
 	}
@@ -152,7 +152,7 @@ func (c *Compactor) minor(ctx context.Context, ts *db.ExplorationStore) {
 	if err != nil {
 		return
 	}
-	g, nodeByID, err := loadColdGraph(ts)
+	g, err := loadColdGraph(ts)
 	if err != nil {
 		return
 	}
@@ -181,7 +181,7 @@ func (c *Compactor) minor(ctx context.Context, ts *db.ExplorationStore) {
 		return // this batch has no ≥2 connected/shared-parent block — nothing to fold (§7)
 	}
 	for _, b := range blocks {
-		c.foldBlock(ctx, ts, g, b, nodeByID, cvers, c.generationFor(b, nil))
+		c.foldBlock(ctx, ts, g, b, cvers, c.generationFor(b, nil))
 	}
 	// A minor may have pushed the segment count over M → merge in the same run.
 	if ad, e := ts.ActiveDigests(); e == nil && len(ad) >= c.m {
@@ -199,7 +199,7 @@ func (c *Compactor) major(ctx context.Context, ts *db.ExplorationStore) {
 	if err != nil {
 		return
 	}
-	g, nodeByID, err := loadColdGraph(ts)
+	g, err := loadColdGraph(ts)
 	if err != nil {
 		return
 	}
@@ -247,7 +247,7 @@ func (c *Compactor) major(ctx context.Context, ts *db.ExplorationStore) {
 		slog.Warn("[compaction] supersede failed", "exp", ts.ID(), "err", err)
 	}
 	for _, b := range toCreate {
-		c.foldBlock(ctx, ts, g, b, nodeByID, cvers, c.generationFor(b, active))
+		c.foldBlock(ctx, ts, g, b, cvers, c.generationFor(b, active))
 	}
 }
 
@@ -255,14 +255,19 @@ func (c *Compactor) major(ctx context.Context, ts *db.ExplorationStore) {
 // liveness recheck (§ concurrency): between grouping and write the graph may have
 // changed, so any member that has since gone hot (revived) is dropped from the
 // covers set. If the block dissolves below K it is skipped.
-func (c *Compactor) foldBlock(ctx context.Context, ts *db.ExplorationStore, g *coldGraph, b block, nodeByID map[int64]*db.Node, cvers map[int64]int, generation int) {
+func (c *Compactor) foldBlock(ctx context.Context, ts *db.ExplorationStore, g *coldGraph, b block, cvers map[int64]int, generation int) {
+	nodeByID, err := loadBlockNodes(ts, b)
+	if err != nil {
+		slog.Warn("[compaction] load block nodes failed", "exp", ts.ID(), "block", b.Members, "err", err)
+		return
+	}
 	body, err := c.compress(ctx, g, b, nodeByID)
 	if err != nil {
 		slog.Warn("[compaction] compress failed", "exp", ts.ID(), "block", b.Members, "err", err)
 		return
 	}
 	// Re-read fresh state and drop any member that revived while we compressed.
-	fresh, _, err := loadColdGraph(ts)
+	fresh, err := loadColdGraph(ts)
 	if err != nil {
 		return
 	}
@@ -332,31 +337,51 @@ func (c *Compactor) finish(expID int64) {
 
 // --- helpers: db ↔ coldgraph ---
 
-// loadColdGraph reads the exploration's nodes + edges and builds the cold-graph
-// view plus an id→node index (for summaries/payload during compression).
-func loadColdGraph(ts *db.ExplorationStore) (*coldGraph, map[int64]*db.Node, error) {
-	// Compaction must see the WHOLE graph, not the default row caps — pass a very
-	// high limit so the LIMIT clause is effectively unbounded for real task sizes.
-	const allRows = 1 << 30
-	nodes, err := ts.Nodes(allRows)
+// loadColdGraph reads the exploration's node states + edges and builds the
+// cold-graph view. It reads no payload: the hot/cold judgment only needs
+// id/kind/state, and it runs every planner round (maintain) and every overview.
+// Payloads are loaded per block by loadBlockNodes, only when a block is folded.
+func loadColdGraph(ts *db.ExplorationStore) (*coldGraph, error) {
+	nodes, err := ts.NodeStates()
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	edges, err := ts.Edges(allRows)
+	// Compaction must see the WHOLE graph, not a capped window.
+	edges, err := ts.AllEdges()
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	cgNodes := make([]cgNode, 0, len(nodes))
-	byID := make(map[int64]*db.Node, len(nodes))
 	for _, n := range nodes {
 		cgNodes = append(cgNodes, cgNode{ID: n.ID, Kind: n.Kind, State: n.State})
-		byID[n.ID] = n
 	}
 	cgEdges := make([]cgEdge, 0, len(edges))
 	for _, e := range edges {
 		cgEdges = append(cgEdges, cgEdge{From: e.From, Rel: e.Rel, To: e.To})
 	}
-	return newColdGraph(cgNodes, cgEdges), byID, nil
+	return newColdGraph(cgNodes, cgEdges), nil
+}
+
+// loadBlockNodes loads the full nodes (with payload) of one block's members and
+// anchors — the only nodes compression and the digest payload read.
+func loadBlockNodes(ts *db.ExplorationStore, b block) (map[int64]*db.Node, error) {
+	ids := make([]int64, 0, len(b.Members)+len(b.Anchors))
+	ids = append(ids, b.Members...)
+	ids = append(ids, b.Anchors...)
+	// NodesByIDs binds one parameter per id; chunk so a block over a very large
+	// connected cold region stays under PostgreSQL's 65535-parameter limit.
+	const chunk = 10000
+	byID := make(map[int64]*db.Node, len(ids))
+	for start := 0; start < len(ids); start += chunk {
+		nodes, err := ts.NodesByIDs(ids[start:min(start+chunk, len(ids))])
+		if err != nil {
+			return nil, err
+		}
+		for _, n := range nodes {
+			byID[n.ID] = n
+		}
+	}
+	return byID, nil
 }
 
 func toDBStampOps(ops []stampOp) []db.StampOp {
