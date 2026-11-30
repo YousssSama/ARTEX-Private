@@ -551,6 +551,8 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 	out["related_tasks"] = t.relatedTaskOverviews()
 	tm.mark("related_tasks")
 	t.overviewLiveSections(out, tm)
+	// surfaces (ARTEX_SCALE_PLANNER, planner only): live, it reads the asset graph.
+	t.overviewSurfaces(out, planning, tm)
 	return out
 }
 

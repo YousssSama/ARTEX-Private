@@ -628,7 +628,8 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	// risk). situational is spliced into input below.
 	// One envelope (one fresh nonce) per user message (#124, F3).
 	env := newDataEnvelope()
-	situational := plannerSituational(triggers, storeTriggerLookup(ts), tsx.graphOverviewDataFor(ctx, true), env)
+	overview := tsx.graphOverviewDataFor(ctx, true)
+	situational := plannerSituational(triggers, storeTriggerLookup(ts), overview, env)
 	// Task-level deadline / endgame mode (injected via ctx, see taskclock.go). On the
 	// endgame round, the task-timeout planner wrap-up prompt is spliced into this
 	// round's user input (along with situational) as [this round's operating
@@ -640,6 +641,9 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	// Task budget (off by default, see budget.go): the remaining-budget line, and on
 	// the forced wrap-up round the budget wrap-up instruction. Empty without a budget.
 	situational += plannerBudgetBlock(ctx)
+	// Scale planner (ARTEX_SCALE_PLANNER, off by default): the adaptive add_intent
+	// batch cap line. Empty with the flag off or when the cap stays at 4.
+	situational += plannerScaleBlock(ctx, overview)
 	// Coverage ledger (coverage-only): compact line each round; capped gap list on a
 	// wrap-up round. Its agent-reported gap lines are framed with this message's env.
 	budgetRound, _ := ctx.Value(budgetRoundKey{}).(BudgetRound)

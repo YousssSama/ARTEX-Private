@@ -94,6 +94,27 @@ binary via `server/webui_embed.go` when built with `-tags embedui`.
   the counter row is locked only during commit. Clock-, asset-, lease-, credential-
   and related-task-dependent sections are recomputed on every call.
   `ARTEX_OVERVIEW_CACHE=0|false|off|no` disables the cache.
+- **Scale planner (`ARTEX_SCALE_PLANNER`, off by default):** for large scopes. (1) The
+  planner overview gains a live `surfaces` section (`db/task_surfaces.go`): the coverage
+  target set grouped by host (endpoints roll up into their site), with touched / tested
+  / never-touched / with-findings counters and two 15-row windows (never-touched
+  surfaces by type then id; surfaces with the most dead ends = blocked/exhausted intents
+  or done intents with no yielded fact/finding). It reads assets and scope, which the
+  graph version does not cover, so it is never cached; host labels are target data and
+  go in the `surface_labels` data frame. One SQL statement with JIT off (the scope
+  CTE's estimates otherwise trigger multi-second JIT compiles): ~75 ms at 50k in-scope
+  assets / 21k nodes all anchored (target was 50 ms; see the scale test). (2) The batch cap stated by
+  the editable template ("at most 4") is prompt-only — `add_intent` enforces none; a
+  code-owned line in the round input raises it to 8 when the frontier is empty, a pool
+  worker is idle and ≥ 10 surfaces were never touched. The engine passes its pool state
+  (worker loops started by `Run`, loops running an intent) on ctx
+  (`agent.WithWorkerCapacity`). (3) An edge round carrying only worker results
+  (done/finding) while every pool worker is busy and the open frontier holds at least
+  one intent per worker waits ×4 the debounce (≤ 4 s); heartbeat, recovery, human
+  triggers (goals, hints, edits, cancellations) and bare notifies keep the base
+  debounce, and a human trigger arriving during a lengthened wait cuts it back. Quiet
+  mode applies unchanged after the debounce. Flag off: no extra query, key or prompt
+  text (golden `agent/testdata/planner_input_flag_off.golden`).
 
 ## 5. Trust boundaries
 

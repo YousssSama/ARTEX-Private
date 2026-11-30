@@ -118,8 +118,20 @@ func renderOverviewSections(data map[string]any, env dataEnvelope) string {
 	derived := map[string]any{}
 	var agentHints []map[string]any
 	var agentCreds []map[string]any
+	var surfaceLabels map[string]any
 	for k, v := range data {
 		switch k {
+		case "surfaces":
+			// ARTEX_SCALE_PLANNER: counters plain, host labels (target data) framed.
+			plain, labels := splitSurfaces(v)
+			if plain == nil {
+				rest[k] = v
+				continue
+			}
+			rest[k] = plain
+			if len(labels) > 0 {
+				surfaceLabels = labels
+			}
 		case "task", "goals":
 			operator[k] = v
 		case "hints":
@@ -224,6 +236,10 @@ func renderOverviewSections(data map[string]any, env dataEnvelope) string {
 	if len(agentCreds) > 0 {
 		derived["agent_credentials"] = agentCreds
 		fields = append(fields, "agent_credentials")
+	}
+	if surfaceLabels != nil {
+		derived["surface_labels"] = surfaceLabels
+		fields = append(fields, "surface_labels")
 	}
 	for _, k := range fields {
 		v, ok := derived[k]

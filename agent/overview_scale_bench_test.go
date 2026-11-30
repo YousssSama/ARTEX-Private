@@ -19,6 +19,8 @@ import (
 // PostgreSQL (bulk INSERT, not AddNode) so graph_overview can be measured on
 // large targets in seconds.
 type overviewScaleGraph struct {
+	db       *db.DB
+	task     *db.Task
 	store    *db.ExplorationStore
 	intents  int
 	nodes    int
@@ -205,7 +207,7 @@ func seedOverviewScaleGraph(tb testing.TB, intents, parents, digests int) *overv
 	if _, err := d.ExecContext(ctx, `ANALYZE exploration_nodes; ANALYZE exploration_edges`); err != nil {
 		tb.Logf("analyze: %v", err)
 	}
-	g := &overviewScaleGraph{store: d.Exploration(expID), intents: intents, nodes: len(nodes), edges: inserted}
+	g := &overviewScaleGraph{db: d, task: task, store: d.Exploration(expID), intents: intents, nodes: len(nodes), edges: inserted}
 	for _, n := range nodes {
 		switch n.kind {
 		case db.KindFact:

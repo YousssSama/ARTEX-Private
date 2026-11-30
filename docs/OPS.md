@@ -39,6 +39,7 @@ boundary and trusted proxies. No password or token value is ever logged there.
 | Noise profile | `ARTEX_NOISE_PROFILE` (`off` default; `quiet`, `balanced`, `aggressive`), also settable in UI | `egress.ProfileFromEnv` |
 | Untrusted-output boundary | on by default; `ARTEX_UNTRUSTED_BOUNDARY=0\|false\|off\|no` disables it | `agent/untrusted_boundary.go` |
 | graph_overview cache | on by default; `ARTEX_OVERVIEW_CACHE=0\|false\|off\|no` disables it | `agent/overview_cache.go` |
+| Scale planner (large scopes) | off by default; `ARTEX_SCALE_PLANNER=1\|true\|on\|yes` enables the per-surface overview, the adaptive add_intent cap (4 → 8) and the adaptive planner debounce | `agent/scale_planner.go`, `server/engine_scale.go` |
 | Trusted proxies for login rate limit | `ARTEX_TRUSTED_PROXIES` (comma-separated IPs/CIDRs; empty trusts none) | `server.ParseTrustedProxies` |
 | Target user agent | `ARTEX_TARGET_USER_AGENT` (applied by non-`off` noise profiles) | `egress.ProfileByName` |
 | Budgets | `ARTEX_TASK_BUDGET_TOKENS` / `_TURNS`, `ARTEX_INTENT_BUDGET_TOKENS` / `_TURNS` | `agent/budget.go` |
