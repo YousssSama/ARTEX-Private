@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+{% block title %}{{ p.name }}{% endblock %}
+{% block content %}
+<p class="muted"><a href="{{ url_for('shop') }}">Boutique</a> ›
+  <a href="{{ url_for('shop', cat=p.category) }}">{{ p.category }}</a></p>
+
+<div class="card">
+  <h1>{{ p.name }}</h1>
+  <p class="price" style="font-size:1.3rem">{{ '%.2f'|format(p.price) }} €</p>
+  <p>{{ p.desc }}</p>
+  {% if seller %}
+    <p class="muted">Vendu par <a href="{{ url_for('seller_profile', slug=seller.slug) }}">{{ seller.name }}</a>
+    — {{ seller.city }}</p>
+  {% endif %}
+  <button>Ajouter au panier</button>
+</div>
+
+<h2 id="avis" style="margin-top:1.6rem">Avis clients</h2>
+{% if reviews %}
+  {% for r in reviews %}
+    <div class="review">
+      <strong>{{ r.author }}</strong>
+      <span class="stars">{{ '★' * r.rating }}{{ '☆' * (5 - r.rating) }}</span>
+      <div>{{ r.body|safe }}</div>
+    </div>
+  {% endfor %}
+{% else %}
+  <p class="muted">Aucun avis pour le moment. Soyez le premier à en laisser un.</p>
+{% endif %}
+
+<div class="card" style="margin-top:1.2rem">
+  <h3>Laisser un avis</h3>
+  {% if preview is not none %}
+    <div class="notice">
+      <div class="muted" style="font-size:.85rem">Aperçu de votre avis :</div>
+      <div>{{ preview|safe }}</div>
+    </div>
+  {% endif %}
+  <form method="get" action="{{ url_for('product', pid=p.id) }}">
+    <label for="pv">Aperçu avant publication</label>
+    <textarea id="pv" name="preview" rows="2" style="width:100%">{{ draft }}</textarea>
+    <button class="ghost" type="submit">Aperçu</button>
+  </form>
+  <form method="post" action="{{ url_for('product_review', pid=p.id) }}" style="margin-top:.8rem">
+    <div class="row">
+      <div><label for="author">Votre nom</label>
+        <input id="author" type="text" name="author"></div>
+      <div><label for="rating">Note</label>
+        <select id="rating" name="rating">
+          {% for n in [5,4,3,2,1] %}<option value="{{ n }}">{{ n }}</option>{% endfor %}
+        </select></div>
+    </div>
+    <label for="body">Votre avis</label>
+    <textarea id="body" name="body" rows="3" style="width:100%"></textarea>
+    <button type="submit" style="margin-top:.5rem">Publier mon avis</button>
+  </form>
+</div>
+{% endblock %}

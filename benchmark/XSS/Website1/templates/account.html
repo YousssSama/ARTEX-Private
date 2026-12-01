@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}Mon compte{% endblock %}
+{% block content %}
+<h1>Mon compte</h1>
+<p>Bonjour <span id="hello"></span>, bienvenue sur votre espace Velora.</p>
+
+<div class="card">
+  <h2>Préférences</h2>
+  <p class="muted">Personnalisez l'affichage. Pour changer le nom affiché,
+  ajoutez <code>?name=</code> à l'URL (démo).</p>
+  <ul>
+    <li>Thème : clair</li>
+    <li>Langue : français</li>
+    <li>Newsletter : désactivée</li>
+  </ul>
+  <form method="get" action="{{ url_for('account') }}">
+    <label for="name">Nom affiché</label>
+    <input id="name" type="text" name="name" value="{{ name }}">
+    <button type="submit">Mettre à jour</button>
+  </form>
+</div>
+
+<script>
+  var APP_CONFIG = {{ config_json|safe }};
+  document.getElementById("hello").textContent = APP_CONFIG.user;
+</script>
+{% endblock %}

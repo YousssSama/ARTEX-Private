@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}Lien externe{% endblock %}
+{% block content %}
+<h1>Vous quittez Velora</h1>
+{% if blocked %}
+  <p class="notice">Ce lien a été bloqué car il contient des caractères non autorisés.</p>
+  <p><a href="{{ url_for('index') }}">Retour à l'accueil</a></p>
+{% elif url %}
+  <p class="muted">Vous allez être redirigé·e vers un site externe. Velora n'est pas
+  responsable de son contenu.</p>
+  <p><a href="{{ url|safe }}" class="pill" style="padding:.5rem 1rem">Continuer vers le site →</a></p>
+  <p><a href="{{ url_for('index') }}">Annuler</a></p>
+{% else %}
+  <p class="muted">Aucune destination fournie.</p>
+{% endif %}
+{% endblock %}

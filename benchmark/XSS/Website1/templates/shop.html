@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block title %}Boutique{% endblock %}
+{% block content %}
+<h1>Boutique</h1>
+<nav class="row" style="margin:.6rem 0">
+  <a class="pill" href="{{ url_for('shop') }}">Tout</a>
+  {% for slug, label in categories.items() %}
+    <a class="pill" href="{{ url_for('shop', cat=slug) }}"
+       {% if current == slug %}style="background:var(--accent);color:#fff"{% endif %}>{{ label }}</a>
+  {% endfor %}
+</nav>
+<div class="grid">
+  {% for p in items %}
+    <div class="card">
+      <div class="pill">{{ categories[p.category] }}</div>
+      <h3 style="margin:.5rem 0"><a href="{{ url_for('product', pid=p.id) }}">{{ p.name }}</a></h3>
+      <p class="muted">{{ p.desc }}</p>
+      <div class="price">{{ '%.2f'|format(p.price) }} €</div>
+    </div>
+  {% endfor %}
+</div>
+{% endblock %}

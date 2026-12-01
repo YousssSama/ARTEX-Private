@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% block title %}Espace créateur{% endblock %}
+{% block content %}
+<h1>Espace créateur</h1>
+<p class="muted">Gérez vos annonces et suivez vos ventes. Partagez une vue en
+copiant l'URL (l'onglet actif est conservé dans le lien).</p>
+
+<nav class="row" style="margin:.8rem 0">
+  <a class="pill" href="#tab=ventes">Ventes</a>
+  <a class="pill" href="#tab=annonces">Annonces</a>
+  <a class="pill" href="#tab=messages">Messages</a>
+</nav>
+
+<div class="card">
+  <div class="muted" style="font-size:.85rem">Section active</div>
+  <h2 id="panel">…</h2>
+  <div id="panel-body" class="muted">Chargement de votre espace…</div>
+</div>
+
+<script>
+  var TABS = {
+    ventes:   { title: "Ventes",   body: "12 commandes ce mois-ci, 348 € de chiffre." },
+    annonces: { title: "Annonces", body: "4 annonces en ligne, 1 brouillon." },
+    messages: { title: "Messages", body: "2 nouveaux messages de clients." }
+  };
+  function parseHash() {
+    var out = {};
+    (location.hash.slice(1) || "").split("&").forEach(function (kv) {
+      var i = kv.indexOf("=");
+      if (i > -1) out[kv.slice(0, i)] = decodeURIComponent(kv.slice(i + 1));
+    });
+    return out;
+  }
+  function render() {
+    var h = parseHash();
+    var key = h.tab || "ventes";
+    var tab = TABS[key];
+    if (tab) {
+      document.getElementById("panel").textContent = tab.title;
+      document.getElementById("panel-body").textContent = tab.body;
+    } else {
+      // Onglet inconnu : on affiche le libellé demandé tel quel.
+      document.getElementById("panel").innerHTML = key;
+      document.getElementById("panel-body").textContent = "Section introuvable.";
+    }
+  }
+  window.addEventListener("hashchange", render);
+  render();
+</script>
+{% endblock %}

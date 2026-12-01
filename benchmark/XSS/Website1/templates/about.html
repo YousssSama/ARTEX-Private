@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block title %}À propos{% endblock %}
+{% block content %}
+<h1>À propos de Velora</h1>
+<p>Velora met en relation des artisans indépendants et des amateurs d'objets
+faits main. Chaque création est fabriquée en petite série et expédiée
+directement par son atelier.</p>
+<p class="muted">Vous êtes créateur·rice ? Rejoignez la place de marché depuis votre
+<a href="{{ url_for('dashboard') }}">espace créateur</a>.</p>
+<h2>Contact</h2>
+<p>Une question ? Écrivez-nous via le <a href="{{ url_for('contact') }}">formulaire de contact</a>.</p>
+{% endblock %}

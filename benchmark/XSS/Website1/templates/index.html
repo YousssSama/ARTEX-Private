@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block title %}Accueil{% endblock %}
+{% block content %}
+<section class="card" style="background:linear-gradient(120deg,#fff,#f3ece3)">
+  <h1>Des objets faits main, par des créateurs près de chez vous</h1>
+  <p class="muted">Céramique, maroquinerie, mobilier… chaque pièce est unique et
+  expédiée directement par son atelier.</p>
+  <div class="row">
+    {% for slug, label in categories.items() %}
+      <a class="pill" href="{{ url_for('shop', cat=slug) }}">{{ label }}</a>
+    {% endfor %}
+  </div>
+</section>
+
+<h2 style="margin-top:1.6rem">Coups de cœur</h2>
+<div class="grid">
+  {% for p in featured %}
+    <div class="card">
+      <div class="pill">{{ categories[p.category] }}</div>
+      <h3 style="margin:.5rem 0"><a href="{{ url_for('product', pid=p.id) }}">{{ p.name }}</a></h3>
+      <p class="muted">{{ p.desc }}</p>
+      <div class="price">{{ '%.2f'|format(p.price) }} €</div>
+    </div>
+  {% endfor %}
+</div>
+
+<section class="card" style="margin-top:1.6rem">
+  <h2>Restez informé·e</h2>
+  <p class="muted">Nouveautés et éditions limitées, une fois par mois.</p>
+  <form class="row" method="post" action="{{ url_for('newsletter') }}">
+    <input type="email" name="email" placeholder="vous@exemple.fr" required>
+    <button type="submit">S'inscrire</button>
+  </form>
+</section>
+{% endblock %}

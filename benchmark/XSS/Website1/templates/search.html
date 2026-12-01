@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}Recherche{% endblock %}
+{% block content %}
+<form class="q" method="get" action="{{ url_for('search') }}">
+  <input type="search" name="q" placeholder="Rechercher un objet…" value="{{ q }}" size="40">
+  <button type="submit">Chercher</button>
+</form>
+
+{% if results %}
+  <h1>{{ results|length }} résultat(s)</h1>
+  <div class="grid">
+    {% for p in results %}
+      <div class="card">
+        <div class="pill">{{ p.category }}</div>
+        <h3 style="margin:.5rem 0"><a href="{{ url_for('product', pid=p.id) }}">{{ p.name }}</a></h3>
+        <p class="muted">{{ p.desc }}</p>
+        <div class="price">{{ '%.2f'|format(p.price) }} €</div>
+      </div>
+    {% endfor %}
+  </div>
+{% elif q %}
+  <p class="notice">Aucun article ne correspond à votre recherche « {{ q|safe }} ».
+  Essayez un autre mot-clé ou parcourez la <a href="{{ url_for('shop') }}">boutique</a>.</p>
+{% else %}
+  <p class="muted">Saisissez un mot-clé pour parcourir le catalogue.</p>
+{% endif %}
+{% endblock %}

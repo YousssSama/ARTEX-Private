@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}Créateurs{% endblock %}
+{% block content %}
+<h1>Nos créateurs</h1>
+<div class="grid">
+  {% for s in sellers %}
+    <div class="card">
+      <h3 style="margin:.2rem 0"><a href="{{ url_for('seller_profile', slug=s.slug) }}">{{ s.name }}</a></h3>
+      <div class="pill">{{ s.city }}</div>
+      <p class="muted">{{ s.bio }}</p>
+    </div>
+  {% endfor %}
+</div>
+{% endblock %}

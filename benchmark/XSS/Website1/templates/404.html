@@ -1,0 +1,7 @@
+{% extends "base.html" %}
+{% block title %}Page introuvable{% endblock %}
+{% block content %}
+<h1>404 — Page introuvable</h1>
+<p class="muted">Cette page n'existe pas ou a été déplacée.</p>
+<p><a href="{{ url_for('index') }}">Retour à l'accueil</a></p>
+{% endblock %}

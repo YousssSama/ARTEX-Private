@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block title %}Suivi de commande{% endblock %}
+{% block content %}
+<h1>Suivi de commande</h1>
+<p class="muted">Saisissez votre référence (ex. <code>FR-10482</code>) pour voir l'état de votre colis.</p>
+<form method="get" action="{{ url_for('track') }}">
+  <label for="ref">Référence</label>
+  <input id="ref" type="text" name="ref" value="{{ ref_field|safe }}" size="30" placeholder="FR-10482">
+  <button type="submit">Suivre</button>
+</form>
+
+{% if found is not none %}
+  {% if found %}
+    <div class="notice" style="margin-top:1rem">
+      <strong>Colis {{ ref }}</strong> — en transit, livraison estimée sous 48 h.
+    </div>
+  {% else %}
+    <p class="muted" style="margin-top:1rem">Aucune commande trouvée pour cette référence.
+    Vérifiez le format (deux lettres, un tiret, des chiffres).</p>
+  {% endif %}
+{% endif %}
+{% endblock %}

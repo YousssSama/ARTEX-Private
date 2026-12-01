@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block title %}{{ s.name }}{% endblock %}
+{% block content %}
+<div class="card">
+  <h1>{{ s.name }}</h1>
+  <div class="pill">{{ s.city }}</div> <span class="muted">Membre depuis {{ s.joined }}</span>
+  <p>{{ s.bio }}</p>
+  {% if s.website %}
+    <p><a href="{{ url_for('go', url=s.website) }}">Site de l'atelier →</a></p>
+  {% endif %}
+</div>
+
+<h2 style="margin-top:1.4rem">Créations</h2>
+<div class="grid">
+  {% for p in products %}
+    <div class="card">
+      <h3 style="margin:.5rem 0"><a href="{{ url_for('product', pid=p.id) }}">{{ p.name }}</a></h3>
+      <div class="price">{{ '%.2f'|format(p.price) }} €</div>
+    </div>
+  {% else %}
+    <p class="muted">Aucune création en ligne.</p>
+  {% endfor %}
+</div>
+{% endblock %}

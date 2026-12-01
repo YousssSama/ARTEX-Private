@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Velora{% endblock %} — Velora</title>
+  <style>
+    :root { --ink:#2b2b2f; --muted:#6b6b76; --line:#e6e4df; --bg:#faf8f5; --accent:#8a5a3b; --card:#fff; }
+    * { box-sizing: border-box; }
+    body { font-family: -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif;
+           color: var(--ink); background: var(--bg); margin: 0; line-height: 1.5; }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    header { background: var(--card); border-bottom: 1px solid var(--line); }
+    .bar { max-width: 1000px; margin: 0 auto; display: flex; align-items: center;
+           gap: 1.2rem; padding: .9rem 1rem; }
+    .brand { font-weight: 700; font-size: 1.25rem; letter-spacing: .02em; color: var(--ink); }
+    .brand span { color: var(--accent); }
+    nav { display: flex; gap: 1rem; font-size: .95rem; }
+    .grow { flex: 1; }
+    form.q { display: flex; gap: .3rem; }
+    input, textarea, select, button { font: inherit; }
+    input[type=text], input[type=search], input[type=email], textarea, select {
+      border: 1px solid var(--line); border-radius: 6px; padding: .4rem .6rem; background:#fff; }
+    button { background: var(--accent); color:#fff; border:0; border-radius:6px;
+             padding:.45rem .9rem; cursor:pointer; }
+    button.ghost { background:#fff; color:var(--ink); border:1px solid var(--line); }
+    main { max-width: 1000px; margin: 1.5rem auto; padding: 0 1rem; }
+    footer { max-width:1000px; margin: 3rem auto 2rem; padding: 1rem; color: var(--muted);
+             font-size:.85rem; border-top:1px solid var(--line); }
+    .muted { color: var(--muted); }
+    .grid { display:grid; grid-template-columns: repeat(auto-fill,minmax(220px,1fr)); gap:1rem; }
+    .card { background:var(--card); border:1px solid var(--line); border-radius:10px;
+            padding:1rem; }
+    .price { font-weight:700; color:var(--accent); }
+    .pill { display:inline-block; background:#f1ede7; border-radius:999px;
+            padding:.1rem .6rem; font-size:.8rem; color:var(--muted); }
+    h1 { font-size:1.6rem; } h2 { font-size:1.2rem; }
+    .stars { color:#c79a3c; letter-spacing:1px; }
+    .review { border-top:1px solid var(--line); padding:.7rem 0; }
+    label { display:block; font-size:.9rem; color:var(--muted); margin:.5rem 0 .2rem; }
+    .row { display:flex; gap:.6rem; flex-wrap:wrap; }
+    .notice { background:#fff6ec; border:1px solid #f0d8bd; border-radius:8px; padding:.7rem 1rem; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="bar">
+      <a class="brand" href="{{ url_for('index') }}">Vel<span>ora</span></a>
+      <nav>
+        <a href="{{ url_for('shop') }}">Boutique</a>
+        <a href="{{ url_for('sellers') }}">Créateurs</a>
+        <a href="{{ url_for('about') }}">À propos</a>
+      </nav>
+      <div class="grow"></div>
+      <form class="q" method="get" action="{{ url_for('search') }}">
+        <input type="search" name="q" placeholder="Rechercher un objet…" value="">
+        <button type="submit">Chercher</button>
+      </form>
+      <nav>
+        <a href="{{ url_for('account') }}">Mon compte</a>
+      </nav>
+    </div>
+  </header>
+  <main>
+    {% block content %}{% endblock %}
+  </main>
+  <footer>
+    <div class="row" style="justify-content:space-between">
+      <div>© Velora — place de marché d'artisanat (démo)</div>
+      <nav>
+        <a href="{{ url_for('track') }}">Suivi de commande</a>
+        <a href="{{ url_for('contact') }}">Contact</a>
+        <a href="{{ url_for('dashboard') }}">Espace créateur</a>
+      </nav>
+    </div>
+  </footer>
+</body>
+</html>
