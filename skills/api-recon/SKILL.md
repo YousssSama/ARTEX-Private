@@ -1,6 +1,15 @@
 ---
 name: api-recon
-description: Invoke this skill when collecting a website's API endpoints.
+description: >-
+  Map a web application's API attack surface under an authorized engagement:
+  enumerate backend endpoints, HTTP methods, request parameters, frontend routes,
+  and UI trigger points from a SPA or MPA. Use when asked to inventory or map a
+  site's APIs, extract endpoints from JS bundles (webpack/Vite), discover hidden or
+  undocumented endpoints, catalog request parameters, or build an endpoint list
+  before vulnerability hunting. Covers static bundle harvesting and credential-free
+  runtime capture (Puppeteer + browser hooks, mock-to-render), across
+  REST/JSON, GraphQL, WebSocket and SSE. Recon only — not vulnerability testing or
+  exploitation.
 ---
 
 # API Recon (frontend API reconnaissance)

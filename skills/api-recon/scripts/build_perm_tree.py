@@ -49,7 +49,7 @@ def find_auth_file(jsdir):
             continue
         m = re.search(r'userRouteAuth=\{MONITOR:', txt)
         if m and len(txt) > best_len:
-            best_fp, best_len = fp, len(m.group(0))
+            best_fp, best_len = fp, len(txt)
         elif 'userRouteAuth' in txt and best_fp is None:
             best_fp = fp
     return best_fp

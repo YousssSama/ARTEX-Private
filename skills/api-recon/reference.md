@@ -49,7 +49,7 @@ Find the chain `isLogin = f(getUser())` → `getUser = decode(storage.read(KEY))
 ```bash
 grep -rhoaE '.{0,60}(interceptors\.response|axios|request\.use).{0,120}' js | head
 grep -rhoaE '.{0,40}(response_code|errcode|errno|\bcode\b|\bret\b|\bstatus\b)\s*[=!]==?\s*[\-0-9]{1,4}.{0,60}' js | head -20
-grep -rhoaE '.{0,40}(not logged in|please log in again|login has expired|unauthorized|login expired|authorized|token.{0,10}invalid).{0,40}' js | head
+grep -rhoaE '.{0,40}(not logged in|please log in again|login has expired|unauthorized|not authorized|login expired|token.{0,10}invalid).{0,40}' js | head
 grep -rhoaE '.{0,30}(location\.href|router\.(push|replace)|navigate)\([^)]*login[^)]*\)' js | head
 ```
 
@@ -423,7 +423,7 @@ grep -rhoaE 'useParams|route\.params|\$route\.params' js | head
 ```bash
 grep -rhoaE '(required|message|pattern|enum|validator)\s*:' js | head
 grep -rhoaE 'yup\.|zod\.|async-validator|Form\.Item|a-form-item|el-form-item' js | head
-grep -rhoaE 'rules\s*:\s*\[|name:\s*["\'][a-zA-Z_]+["\']' js | head
+grep -rhoaE 'rules\s*:\s*\[|name:\s*["'"'"']?[a-zA-Z_]+' js | head
 grep -rhoaE 'label.*value|options\s*:\s*\[' js | head
 ```
 

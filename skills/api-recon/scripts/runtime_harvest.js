@@ -111,7 +111,7 @@ function neutralize(txt, n) {
       cdp.on('Network.webSocketCreated', e => { wsUrl[e.requestId] = e.url; });
       const onFrame = dir => e => {
         const p = e.response && e.response.payloadData;
-        if (p != null) ws.push({ url: (wsUrl[e.requestId] || '').replace(origin, ''), dir, data: String(p).slice(0, cfg.respMax) });
+        if (p != null) ws.push({ url: (wsUrl[e.requestId] || '').replace(/^wss?:\/\/[^/]+/i, ''), dir, data: String(p).slice(0, cfg.respMax) });
       };
       cdp.on('Network.webSocketFrameSent', onFrame('send'));
       cdp.on('Network.webSocketFrameReceived', onFrame('recv'));
