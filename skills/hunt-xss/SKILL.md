@@ -34,11 +34,47 @@ Your payload must appear in the response body with angle brackets UNESCAPED. `<s
    ```
 
 **Distinguishing success from failure:**
-- **Vulnerable:** response contains `<script>alert(` unescaped — browser would execute it
-- **Filtered/safe:** response contains `&lt;script&gt;` or `&#x3C;script&#x3E;` — properly encoded
+- **Vulnerable:** a context-appropriate breakout probe produces live markup/script with your canary, unescaped
+- **Filtered in THIS context:** `<`/`>` came back as `&lt;`/`&gt;` — but this only clears the *HTML-text-node* context. It does **not** mean "safe": if the value also lands in an attribute, inline JS, JSON, or `href`, those contexts are still untested. See **Context-First Triage** below before closing anything.
 - **Blocked:** response is an error, or the reflected value is absent entirely
 
 **For stored XSS:** inject into a field that other pages display (comments, usernames, ticket titles). Then fetch the rendering page and check for unescaped payload. The payload executes when any user views that page — higher severity than reflected.
+
+---
+
+## Context-First Triage (verdict discipline — read before closing anything "safe")
+
+**The #1 false positive in this skill is a premature "safe".** It happens when you fire a payload list, see `<` filtered, and close the endpoint. That tests exactly ONE context — tag injection in an HTML text node — and ignores every other place the value lands. `/track?ref=` reflected a raw `"` inside `value="…"` yet was wrongly closed "safe" because `<svg>` didn't fire. `/account?name=` reflected into inline JSON inside `<script>` and was nearly missed because the `value="…"` copy was escaped — the live sink was the other copy.
+
+**Rule: classify by WHERE the canary lands, not by WHICH payload worked.**
+
+### Step A — Locate the canary, then read its context
+
+Send an inert alphanumeric canary with **no** metacharacters (e.g. `cpz8831q`). Find **every** occurrence in the response — one input often lands in two or more places with different encodings. For each occurrence, name the context and the metacharacters that context requires:
+
+| Context | How it looks in output | Chars that MUST be encoded to be truly safe | Breakout probe (drawn FROM the context, not a generic `<>` list) |
+|---|---|---|---|
+| HTML text node | `<p>cpz8831q</p>` | `<` `>` | `<svg onload=alert(CANARY)>` |
+| Double-quoted attr | `value="cpz8831q"` | `"` (and `<` `>` for full tag breakout) | `" autofocus onfocus=alert(CANARY) x="` |
+| Single-quoted attr | `value='cpz8831q'` | `'` | `' autofocus onfocus=alert(CANARY) x='` |
+| Unquoted attr | `value=cpz8831q` | space, tab, newline, `>` | ` onfocus=alert(CANARY) autofocus` (no quote needed) |
+| `href` / `src` | `<a href="cpz8831q">` | the `javascript:`/`data:` scheme must be stripped | `javascript:alert(CANARY)` |
+| Inline `<script>` / JS string | `var x="cpz8831q"` | `</script>` **and** the JS string delimiter (`"` `'` `` ` ``) | `</script><svg onload=alert(CANARY)>` **and** `";alert(CANARY)//` |
+| Inline JSON in `<script>` | `var CFG={"user":"cpz8831q"}` | `</script>` (HTML terminator) **and** JS string delims | `</script><img src=x onerror=alert(CANARY)>` |
+| HTML comment | `<!-- cpz8831q -->` | `-->` | `--><svg onload=alert(CANARY)>` |
+
+**Proven by the `/account` case:** inside a `<script>` the HTML tokenizer runs *first*. A literal `</script>` in a JS string — even a JSON-escaped one — closes the script element, and whatever follows becomes live DOM. JS-string escaping (`\"`, backslash-quote) is irrelevant to that terminator. **Always test `</script>` in any script/JSON-in-script context, even when `"` and `'` come back escaped.** JS-string-only payloads (`";alert//`) being neutralised does NOT clear the context.
+
+### Step B — Verdict vocabulary (never a bare "safe")
+
+Assign one verdict per reflection point. Only two of them close the point:
+
+- **`not-reflected`** — canary absent from the response (baseline length unchanged, canary nowhere in body). *Closes.* (e.g. `/shop?cat=`.)
+- **`encoded-for-context`** — reflected, and **every** metacharacter in the "MUST be encoded" column for *that specific context* comes back encoded. *Closes.* (e.g. `/track?ref=` closes only AFTER confirming the `"` inside `value="…"` is `&#34;`/`&quot;` — not merely that `<`/`>` were encoded.)
+- **`untested-context`** — reflected, but at least one context metacharacter is still raw in the output, OR you only probed tag injection and left another live context (attribute / JS / JSON / href) unprobed. **This is NOT safe — it re-enters the test queue.** (`/track` with a raw `"` visible was `untested-context`, not `safe`. `/account`'s inline-JSON copy was `untested-context` until `</script>` was tried.)
+- **`vulnerable`** — a context-appropriate breakout probe produced live, unescaped markup/script carrying your canary.
+
+**A single payload form can never justify a closing verdict.** "Reflects the value but resists `<svg>`" is not safe — it is *"resists tag injection in the text node; attribute/JS/JSON/href breakout untested"* → `untested-context`. Reserve a closing verdict for `not-reflected`, or `encoded-for-context` after checking **`"` `'` `` ` `` `<` `>`** (and `</script>` / scheme) **as the context demands — not only `<` `>`**.
 
 ---
 
@@ -150,7 +186,7 @@ $(location
 
 2. **Classify by type** — Determine if each reflection is Reflected (URL param → response), Stored (database → later rendering), or DOM-based (JS reads URL/storage → DOM sink). Each requires different payload delivery.
 
-3. **Probe sanitizer behavior** — Send harmless canary strings first: `aaa"bbb'ccc<ddd` to determine which characters are escaped. Observe if output is in HTML context, attribute context, JS context, or URL context.
+3. **Probe sanitizer behavior** — Send harmless canary strings first: `aaa"bbb'ccc<ddd>eee` to determine which characters are escaped. Observe if output is in HTML context, attribute context, JS context, JSON-in-script context, or URL context. **Then apply Context-First Triage (above): the set of characters that must be encoded depends on the context — a raw `"` in an attribute or a raw `</script>` in inline JS is a live vector even when `<`/`>` are filtered. Do not reach a "safe" verdict from the HTML-text-node context alone.**
 
    **Marker Discipline:** When choosing canary strings, they MUST be unique random alphanumeric strings (8+ chars, no English words, no protocol keywords). Bad markers: `test`, `marker`, `evil`, `attacker`, `payload`, `javascript`, `script`. Good markers: `cpmark987abc`, `x4hd2k9pq`, `__ZZ_MARKER_<random>_ZZ__`. Before claiming reflection, search the baseline (no-marker) response for the marker — if it appears naturally in the page (e.g., the word `javascript` is in every page's help-link hrefs), it's a false-positive trap and you need a different marker. This single check catches 80% of false-positive reflection reports.
 
