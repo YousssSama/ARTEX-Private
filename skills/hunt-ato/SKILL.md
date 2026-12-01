@@ -1,6 +1,6 @@
 ---
 name: hunt-ato
-description: "Hunt Account Takeover (ATO) — the convergence skill that turns a primitive into a proven takeover of another user's account. Owns the ATO chain itself: password-reset abuse (token leak/replay/no-binding/host-header poisoning), email/phone-change takeover, OAuth/SSO account-linking hijack, session fixation and cookie/JWT forgery reaching another identity, pre-account-hijack (register-before-victim), and MFA-reset/recovery bypass. Primitives are proven in their own skills and chained here: IDOR→[[hunt-idor]], JWT forgery→[[hunt-jwt-crypto]], SAML/SSO→[[hunt-auth-bypass]], recovery-flow flaws→[[hunt-forgot-password]], reset-email host poisoning→[[hunt-host-header]], rate-limit/OTP brute→[[hunt-brute-force]]. Use when a bug could let you control, read, or act as a *different* user — the proof is a stable authenticated session as the victim, not a single lucky response. Critical by definition when takeover is demonstrated."
+description: "Hunt Account Takeover (ATO) — the convergence skill that turns a primitive into a proven takeover of another user's account. Owns the ATO chain itself: password-reset abuse (token leak/replay/no-binding/host-header poisoning), email/phone-change takeover, OAuth/SSO account-linking hijack, session fixation and cookie/JWT forgery reaching another identity, pre-account-hijack (register-before-victim), and MFA-reset/recovery bypass. Primitives are proven in their own skills and chained here: IDOR→[[hunt-idor]], JWT forgery→[[hunt-jwt]], SAML/SSO→[[hunt-auth-bypass]], recovery-flow flaws→[[hunt-forgot-password]], reset-email host poisoning→[[hunt-host-header]], rate-limit/OTP brute→[[hunt-brute-force]]. Use when a bug could let you control, read, or act as a *different* user — the proof is a stable authenticated session as the victim, not a single lucky response. Critical by definition when takeover is demonstrated."
 sources: curated_methodology
 report_count: 0
 ---
@@ -84,7 +84,7 @@ takeover proof here.)
 
 ### 4. Session / token forgery
 - **JWT forgery** (alg:none, key confusion, `kid`/`jku`) → mint a victim/admin
-  token: forgery is owned by [[hunt-jwt-crypto]]; prove the *session* here.
+  token: forgery is owned by [[hunt-jwt]]; prove the *session* here.
 - **Session fixation** — a session id set before login survives authentication,
   so a planted id becomes the victim's session.
 - **Predictable / non-rotated session id**, or a session not invalidated on
